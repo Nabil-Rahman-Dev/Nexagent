@@ -56,13 +56,18 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
-          build-root-directory: ${{ env.PROJECT_DIR }}
 
       # app/build.gradle.kts points the debug signingConfig at ./debug.keystore,
       # but that file is git-ignored, so create one for CI.
       - name: Create debug keystore
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
+          # .env.example is a dotfile and is often skipped by web/mobile uploads,
+          # but the Secrets Gradle plugin requires it. Recreate it if missing.
+          if [ ! -f .env.example ]; then
+            echo "GEMINI_API_KEY=MY_GEMINI_API_KEY" > .env.example
+            echo "Created missing .env.example"
+          fi
           keytool -genkeypair -v \
             -keystore debug.keystore \
             -storepass android -keypass android \
@@ -156,10 +161,15 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
-          build-root-directory: ${{ env.PROJECT_DIR }}
 
       - name: Create debug keystore
         run: |
+          # .env.example is a dotfile and is often skipped by web/mobile uploads,
+          # but the Secrets Gradle plugin requires it. Recreate it if missing.
+          if [ ! -f .env.example ]; then
+            echo "GEMINI_API_KEY=MY_GEMINI_API_KEY" > .env.example
+            echo "Created missing .env.example"
+          fi
           keytool -genkeypair -v \
             -keystore debug.keystore \
             -storepass android -keypass android \
