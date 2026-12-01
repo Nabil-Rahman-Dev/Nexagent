@@ -83,6 +83,9 @@ jobs:
             head -80 "$RUNNER_TEMP/gradle.log"
             echo
             echo "=========== ERROR SUMMARY ==========="
+            echo "--- Kotlin compile errors (all) ---"
+            grep -n "^e: " "$RUNNER_TEMP/gradle.log" | head -60
+            echo "--- Gradle message ---"
             grep -n -A 25 "What went wrong" "$RUNNER_TEMP/gradle.log" | head -60
             exit 1
           }
@@ -96,6 +99,9 @@ jobs:
             head -80 "$RUNNER_TEMP/gradle.log"
             echo
             echo "=========== ERROR SUMMARY ==========="
+            echo "--- Kotlin compile errors (all) ---"
+            grep -n "^e: " "$RUNNER_TEMP/gradle.log" | head -60
+            echo "--- Gradle message ---"
             grep -n -A 25 "What went wrong" "$RUNNER_TEMP/gradle.log" | head -60
             exit 1
           }
@@ -192,6 +198,9 @@ jobs:
             head -80 "$RUNNER_TEMP/gradle.log"
             echo
             echo "=========== ERROR SUMMARY ==========="
+            echo "--- Kotlin compile errors (all) ---"
+            grep -n "^e: " "$RUNNER_TEMP/gradle.log" | head -60
+            echo "--- Gradle message ---"
             grep -n -A 25 "What went wrong" "$RUNNER_TEMP/gradle.log" | head -60
             exit 1
           }

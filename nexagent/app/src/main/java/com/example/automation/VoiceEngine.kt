@@ -511,7 +511,7 @@ class VoiceAgentController(
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
                     if (preferOffline) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                     putExtra(
-                        RecognizerIntent.EXTRA_ADDITIONAL_LANGUAGES,
+                        "android.speech.extra.ADDITIONAL_LANGUAGES",
                         arrayOf(if (localeTag.startsWith("bn")) "en-US" else "bn-BD")
                     )
                 }
