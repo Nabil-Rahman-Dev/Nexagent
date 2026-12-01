@@ -267,13 +267,29 @@ class PermissionManager(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    /**
+     * True when the phone has ANY network that can carry internet traffic.
+     *
+     * NET_CAPABILITY_VALIDATED is deliberately NOT required: Android only sets it after its own
+     * connectivity probe to Google succeeds, which regularly fails (or lags) on mobile/ISP networks,
+     * private DNS, VPNs and captive portals even though the app's own HTTPS calls work fine.
+     * Requiring it made NexAgent report "no internet" while the connection was perfectly usable.
+     * The real request result (IOException) is the final judge, not this pre-check.
+     */
     fun checkInternetAvailable(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return false
-        val activeNetwork = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            ?: return true // cannot tell -> let the real request decide
+        val active = cm.activeNetwork
+        val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
+        if (activeCaps != null && activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            return true
+        }
+        @Suppress("DEPRECATION")
+        return runCatching {
+            cm.allNetworks.any { n ->
+                cm.getNetworkCapabilities(n)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            }
+        }.getOrDefault(true)
     }
 
     fun accessibilitySettingsIntent(): Intent =

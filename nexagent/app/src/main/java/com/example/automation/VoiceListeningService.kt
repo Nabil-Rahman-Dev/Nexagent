@@ -199,19 +199,28 @@ class VoiceListeningService : Service() {
             }
 
             c.wakeWordEngine.updateLoopTelemetry(true, status = "Listening for '${prefs.wakeWordPhrase}'")
+            c.voiceAgentController.biasingPhrases = listOf(prefs.wakeWordPhrase)
             val out = c.voiceAgentController.listenOnce(prefs.preferredLanguage, preferOffline = true, timeoutMs = 9_000L)
             if (out.fatal) {
                 stopListeningAndSelf()
                 return
             }
-            val transcript = out.text
-            if (transcript.isNullOrBlank()) {
+            // Check every hypothesis the recognizer produced, not just the first: far fewer missed wake words.
+            val candidates = (listOf(out.text) + out.alternatives)
+                .filterNotNull()
+                .filter { it.isNotBlank() }
+                .distinct()
+            if (candidates.isEmpty()) {
                 failures++
-                delay(if (failures < 3) 150L else (failures * 400L).coerceAtMost(4_000L))
+                delay(if (failures < 3) 100L else (failures * 400L).coerceAtMost(4_000L))
                 continue
             }
             failures = 0
 
+            val hit = candidates.firstOrNull {
+                WakeWordMatcher.matchesWakePhrase(it, prefs.wakeWordPhrase, prefs.wakeWordSensitivity)
+            }
+            val transcript = hit ?: candidates.first()
             val matched = c.wakeWordEngine.reportPhraseVerification(
                 transcript = transcript,
                 targetPhrase = prefs.wakeWordPhrase,
@@ -266,6 +275,7 @@ class VoiceListeningService : Service() {
                     voice.speakAndWait(tr(prefs.preferredLanguage, "Yes?", "জি, বলুন?"), prefs.preferredLanguage)
                 }
                 AgentActivityBus.setState(AgentActivityState.LISTENING)
+                voice.biasingPhrases = listOf(prefs.wakeWordPhrase)
                 val out = voice.listenOnce(prefs.preferredLanguage, preferOffline = false, timeoutMs = if (turns == 0) 11_000L else 7_000L)
                 if (out.fatal) {
                     stopListeningAndSelf()

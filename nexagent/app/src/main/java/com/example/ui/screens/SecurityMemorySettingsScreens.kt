@@ -53,8 +53,7 @@ fun SecurityCenterScreen(viewModel: NexAgentViewModel) {
 
     LazyColumn(
         modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBlack),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -183,8 +182,7 @@ fun MemoryManagerScreen(viewModel: NexAgentViewModel) {
 
     LazyColumn(
         modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBlack),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -291,8 +289,7 @@ fun GeneralSettingsScreen(
 
     LazyColumn(
         modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBlack),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -385,8 +382,7 @@ fun GeneralSettingsScreen(
 fun AboutScreen() {
     LazyColumn(
         modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBlack),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {

@@ -42,9 +42,19 @@ data class GeminiContent(
 )
 
 @JsonClass(generateAdapter = true)
+data class GeminiThinkingConfig(
+    /** Gemini 3.x: "low" keeps answers fast (default "medium"/"high" is what made replies slow). */
+    @Json(name = "thinking_level") val thinkingLevel: String? = null,
+    /** Gemini 2.5 Flash: 0 switches thinking off. */
+    @Json(name = "thinking_budget") val thinkingBudget: Int? = null
+)
+
+@JsonClass(generateAdapter = true)
 data class GeminiGenerationConfig(
     val temperature: Double = 0.2,
-    @Json(name = "response_mime_type") val responseMimeType: String? = null
+    @Json(name = "response_mime_type") val responseMimeType: String? = null,
+    @Json(name = "max_output_tokens") val maxOutputTokens: Int? = null,
+    @Json(name = "thinking_config") val thinkingConfig: GeminiThinkingConfig? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -118,10 +128,26 @@ class GeminiCloudClient {
 
     // Intentionally NO HttpLoggingInterceptor header/body logging so user API key is never logged.
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .connectionPool(okhttp3.ConnectionPool(4, 5, TimeUnit.MINUTES))
+        .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
         .build()
+
+    /** Models the API said do not exist for this key: skipped for a while so we never waste a round trip. */
+    private val deadModels = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** Opens the TLS connection ahead of the first real request so the first answer is not slow. */
+    suspend fun warmUp() = withContext(Dispatchers.IO) {
+        runCatching {
+            httpClient.newCall(
+                okhttp3.Request.Builder().url("https://generativelanguage.googleapis.com/").head().build()
+            ).execute().close()
+        }
+    }
 
     private val api: GeminiRestApi = Retrofit.Builder()
         .baseUrl("https://generativelanguage.googleapis.com/")
@@ -175,7 +201,7 @@ class GeminiCloudClient {
         }.getOrElse { err ->
             val latency = System.currentTimeMillis() - start
             val mapped = if (err is IOException) {
-                NexAgentError.NoInternet
+                classifyIo(err)
             } else {
                 NexAgentError.AutomationFailed(err.localizedMessage ?: "Connection failed")
             }
@@ -253,7 +279,11 @@ class GeminiCloudClient {
         val request = GeminiGenerateRequest(
             contents = normalized,
             systemInstruction = GeminiContent(role = null, parts = listOf(GeminiPart(text = systemPrompt))),
-            generationConfig = GeminiGenerationConfig(temperature = 0.3, responseMimeType = "application/json")
+            generationConfig = GeminiGenerationConfig(
+                temperature = 0.3,
+                responseMimeType = "application/json",
+                maxOutputTokens = 2048
+            )
         )
 
         callWithFallback(apiKey, modelId, request).mapCatching { (raw, used) ->
@@ -284,7 +314,7 @@ class GeminiCloudClient {
         val request = GeminiGenerateRequest(
             contents = normalizeTurns(contents),
             systemInstruction = GeminiContent(role = null, parts = listOf(GeminiPart(text = systemPrompt))),
-            generationConfig = GeminiGenerationConfig(temperature = 0.7)
+            generationConfig = GeminiGenerationConfig(temperature = 0.7, maxOutputTokens = 1024)
         )
         callWithFallback(apiKey, modelId, request).map { (raw, _) -> raw.trim() }
     }
@@ -303,25 +333,52 @@ class GeminiCloudClient {
         return out
     }
 
+    private fun thinkingFor(modelId: String): GeminiThinkingConfig? {
+        val m = Regex("""gemini-(\d+)""").find(modelId)?.groupValues?.get(1)?.toIntOrNull()
+        return when {
+            m != null && m >= 3 -> GeminiThinkingConfig(thinkingLevel = "low")
+            m == 2 && modelId.contains("flash") -> GeminiThinkingConfig(thinkingBudget = 0)
+            else -> null
+        }
+    }
+
+    /** A timeout is a slow connection, not "no internet"; only DNS/connect failures mean offline. */
+    private fun classifyIo(io: IOException): NexAgentError = when (io) {
+        is java.net.SocketTimeoutException, is java.io.InterruptedIOException ->
+            NexAgentError.AutomationFailed("Gemini took too long to answer. Your connection is slow - please try again.")
+        is java.net.UnknownHostException, is java.net.ConnectException, is java.net.NoRouteToHostException ->
+            NexAgentError.NoInternet
+        else -> NexAgentError.AutomationFailed(io.localizedMessage ?: "Network error while contacting Gemini.")
+    }
+
     /**
-     * Calls Gemini with bounded retries. If the chosen model is unavailable (404/403 for new keys) or
-     * keeps rate limiting (429), automatically walks the free-tier fallback chain.
-     * Returns the response text and the model that produced it.
+     * Calls Gemini with bounded retries. If the chosen model is unavailable (404 for new keys) or
+     * keeps rate limiting (429), automatically walks the free-tier fallback chain. Dead models are
+     * remembered, thinking is kept short for speed, and the model that answered is returned.
      */
     private suspend fun callWithFallback(
         apiKey: String,
         preferredModel: String,
         request: GeminiGenerateRequest
     ): Result<Pair<String, String>> {
-        val chain = (listOf(preferredModel) + GeminiModelOption.FALLBACK_CHAIN).distinct()
+        val now = System.currentTimeMillis()
+        val fullChain = (listOf(preferredModel) + GeminiModelOption.FALLBACK_CHAIN).distinct()
+        val alive = fullChain.filter { (deadModels[it] ?: 0L) + DEAD_MODEL_TTL_MS < now }
+        val chain = alive.ifEmpty { fullChain }
         var lastNexError: NexAgentError? = null
         var lastThrowable: Throwable? = null
 
         for (model in chain) {
             var modelUnavailable = false
-            for (attempt in 0..1) {
+            var useThinking = true
+            var attempt = 0
+            while (attempt <= 1) {
+                val cfg = request.generationConfig
+                val req = if (cfg != null) {
+                    request.copy(generationConfig = cfg.copy(thinkingConfig = if (useThinking) thinkingFor(model) else null))
+                } else request
                 try {
-                    val resp = api.generateContent(modelId = model, apiKey = apiKey.trim(), body = request)
+                    val resp = api.generateContent(modelId = model, apiKey = apiKey.trim(), body = req)
                     if (resp.isSuccessful) {
                         val text = resp.body()?.candidates?.firstOrNull()?.content?.parts
                             ?.filter { it.thought != true }
@@ -332,22 +389,36 @@ class GeminiCloudClient {
                             lastNexError = NexAgentError.AutomationFailed("Gemini returned an empty response.")
                             break
                         }
+                        deadModels.remove(model)
                         return Result.success(text to model)
                     }
                     val code = resp.code()
-                    val mapped = mapHttpError(code, resp.errorBody(), model)
+                    val errText = runCatching { resp.errorBody()?.string().orEmpty() }.getOrDefault("")
+                    // Model rejected the thinking settings -> retry the same model once without them.
+                    if (code == 400 && useThinking && thinkingFor(model) != null &&
+                        errText.contains("think", ignoreCase = true)
+                    ) {
+                        useThinking = false
+                        continue
+                    }
+                    val mapped = mapHttpError(code, errText, model)
                     lastNexError = mapped
                     when {
                         mapped is NexAgentError.InvalidApiKey -> return Result.failure(GeminiException(mapped))
-                        mapped is NexAgentError.UnsupportedModel -> { modelUnavailable = true }
-                        code == 429 && attempt == 0 -> { delay(1200L); continue }
-                        code == 503 && attempt == 0 -> { delay(800L); continue }
+                        mapped is NexAgentError.UnsupportedModel -> {
+                            modelUnavailable = true
+                            deadModels[model] = System.currentTimeMillis()
+                        }
+                        code == 429 && attempt == 0 -> { delay(900L); attempt++; continue }
+                        (code == 503 || code == 500) && attempt == 0 -> { delay(500L); attempt++; continue }
                     }
                     break
                 } catch (io: IOException) {
                     lastThrowable = io
-                    if (attempt == 0) { delay(600L); continue }
-                    return Result.failure(GeminiException(NexAgentError.NoInternet))
+                    val classified = classifyIo(io)
+                    lastNexError = classified
+                    if (attempt == 0) { delay(400L); attempt++; continue }
+                    return Result.failure(GeminiException(classified))
                 } catch (c: kotlinx.coroutines.CancellationException) {
                     throw c
                 } catch (t: Throwable) {
@@ -355,7 +426,8 @@ class GeminiCloudClient {
                     break
                 }
             }
-            val tryNextModel = modelUnavailable || lastNexError is NexAgentError.QuotaExceeded
+            val tryNextModel = modelUnavailable || lastNexError is NexAgentError.QuotaExceeded ||
+                (lastNexError as? NexAgentError.AutomationFailed)?.detail?.contains("HTTP 5") == true
             if (!tryNextModel) break
         }
         return Result.failure(
@@ -416,8 +488,11 @@ class GeminiCloudClient {
         )
     }
 
-    private fun mapHttpError(code: Int, errorBody: ResponseBody?, modelId: String): NexAgentError {
-        val bodyText = runCatching { errorBody?.string().orEmpty() }.getOrDefault("").lowercase()
+    private fun mapHttpError(code: Int, errorBody: ResponseBody?, modelId: String): NexAgentError =
+        mapHttpError(code, runCatching { errorBody?.string().orEmpty() }.getOrDefault(""), modelId)
+
+    private fun mapHttpError(code: Int, rawBody: String, modelId: String): NexAgentError {
+        val bodyText = rawBody.lowercase()
         return when {
             code == 400 && (bodyText.contains("api_key_invalid") || bodyText.contains("api key not valid")) ->
                 NexAgentError.InvalidApiKey
@@ -433,6 +508,7 @@ class GeminiCloudClient {
     }
 }
 
-private const val MAX_HISTORY_TURNS = 14
+private const val MAX_HISTORY_TURNS = 8
+private const val DEAD_MODEL_TTL_MS = 30 * 60 * 1000L
 
 class GeminiException(val nexError: NexAgentError) : Exception(nexError.title)

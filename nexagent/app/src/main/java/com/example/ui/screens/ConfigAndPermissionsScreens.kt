@@ -71,8 +71,7 @@ fun GeminiConfigScreen(viewModel: NexAgentViewModel) {
 
     LazyColumn(
         modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBlack),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -222,8 +221,7 @@ fun LocalAiSettingsScreen(viewModel: NexAgentViewModel) {
 
     LazyColumn(
         modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBlack),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -303,8 +301,7 @@ fun PermissionsDashboardScreen(viewModel: NexAgentViewModel) {
 
     LazyColumn(
         modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBlack),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {

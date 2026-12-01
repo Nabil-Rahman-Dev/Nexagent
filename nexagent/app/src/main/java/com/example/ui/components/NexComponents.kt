@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,34 +76,11 @@ fun NexCard(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val borderBrush = if (accentBorder) {
-        Brush.linearGradient(listOf(ElectricBlue.copy(alpha = 0.7f), NeonViolet.copy(alpha = 0.7f)))
-    } else {
-        Brush.linearGradient(listOf(GlassBorder, GlassBorder.copy(alpha = 0.45f)))
-    }
-    val colors = CardDefaults.cardColors(
-        containerColor = ElevatedCardSurface
-    )
-    if (onClick != null) {
-        Card(
-            onClick = onClick,
-            modifier = modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            colors = colors,
-            border = BorderStroke(1.dp, borderBrush)
-        ) {
-            Column(modifier = Modifier.padding(16.dp), content = content)
-        }
-    } else {
-        Card(
-            modifier = modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            colors = colors,
-            border = BorderStroke(1.dp, borderBrush)
-        ) {
-            Column(modifier = Modifier.padding(16.dp), content = content)
-        }
-    }
+    val glassModifier = modifier
+        .fillMaxWidth()
+        .glass(radius = 20.dp, accent = if (accentBorder) NeonViolet else null)
+    val cardModifier = if (onClick != null) glassModifier.clickable(onClick = onClick) else glassModifier
+    Column(modifier = cardModifier.padding(16.dp), content = content)
 }
 
 @Composable
@@ -157,9 +135,11 @@ fun NexTopBar(
 ) {
     TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = ObsidianBlack.copy(alpha = 0.94f),
+            containerColor = Color.Transparent,
+            scrolledContainerColor = Color.Transparent,
             titleContentColor = TextPrimary
         ),
+        modifier = Modifier.glassBar(edgeOnTop = false),
         navigationIcon = {
             if (canNavigateBack) {
                 IconButton(

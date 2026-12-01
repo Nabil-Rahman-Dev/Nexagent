@@ -82,8 +82,7 @@ fun VoiceAssistantScreen(viewModel: NexAgentViewModel) {
 
     LazyColumn(
         modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBlack),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -216,8 +215,7 @@ fun WakeWordSettingsScreen(viewModel: NexAgentViewModel) {
 
     LazyColumn(
         modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBlack),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {

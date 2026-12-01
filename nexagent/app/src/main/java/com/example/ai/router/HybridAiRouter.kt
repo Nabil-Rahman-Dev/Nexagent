@@ -52,12 +52,13 @@ class HybridAiRouter(
             )
         }
 
-        if (localOnlyMode || apiKey.isNullOrBlank() || !isOnline) {
+        // NOTE: `isOnline` is only a hint (Android's own probe can be wrong). We always TRY the cloud when a
+        // key exists and let the real HTTPS call decide; only a genuine IOException falls back to local.
+        if (localOnlyMode || apiKey.isNullOrBlank()) {
             val fallbackPlan = localEngine.parseLocalPlan(command)
             val fallbackReason = when {
                 localOnlyMode -> "Local-Only mode is enabled in Local AI Settings."
-                apiKey.isNullOrBlank() -> "No BYOK Gemini API key configured. Using offline Local Fallback."
-                else -> "Device is offline. Using offline Local Fallback."
+                else -> "No BYOK Gemini API key configured. Using offline Local Fallback."
             }
             return HybridRoutingOutcome(
                 routeMode = RouteMode.LOCAL_FALLBACK,
@@ -68,7 +69,7 @@ class HybridAiRouter(
                         "$fallbackReason Could not parse complex command offline."
                     }
                 ),
-                error = if (!isOnline && !apiKey.isNullOrBlank()) NexAgentError.NoInternet else null
+                error = null
             )
         }
 
@@ -98,7 +99,8 @@ class HybridAiRouter(
                 HybridRoutingOutcome(
                     routeMode = RouteMode.LOCAL_FALLBACK,
                     plan = fallbackPlan.copy(
-                        reply = "${nexErr.title}: ${nexErr.solution}"
+                        reply = if (nexErr is NexAgentError.AutomationFailed) nexErr.detail
+                        else "${nexErr.title}: ${nexErr.solution}"
                     ),
                     error = nexErr
                 )

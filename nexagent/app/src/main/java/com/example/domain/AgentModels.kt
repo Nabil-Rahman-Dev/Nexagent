@@ -142,7 +142,8 @@ enum class GeminiModelOption(
         val FALLBACK_CHAIN: List<String> = listOf(
             GEMINI_3_6_FLASH.modelId,
             GEMINI_3_5_FLASH_LITE.modelId,
-            GEMINI_3_1_FLASH_LITE.modelId
+            GEMINI_3_1_FLASH_LITE.modelId,
+            "gemini-flash-latest"
         )
 
         fun fromId(id: String): GeminiModelOption {

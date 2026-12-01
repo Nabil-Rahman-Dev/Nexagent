@@ -31,6 +31,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.NexAgentViewModel
 import com.example.ui.components.NexTopBar
+import com.example.ui.components.glassBar
 import com.example.ui.components.PendingConfirmationDialog
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.AgentDashboardScreen
@@ -132,7 +133,7 @@ fun NexAgentRootNavigation(viewModel: NexAgentViewModel) {
         val useNavRail = maxWidth >= 600.dp
 
         Scaffold(
-            containerColor = ObsidianBlack,
+            containerColor = androidx.compose.ui.graphics.Color.Transparent,
             topBar = {
                 if (showChrome) {
                     NexTopBar(
@@ -150,7 +151,11 @@ fun NexAgentRootNavigation(viewModel: NexAgentViewModel) {
             },
             bottomBar = {
                 if (showChrome && !useNavRail) {
-                    NavigationBar(containerColor = DeepSpaceSurface) {
+                    NavigationBar(
+                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        tonalElevation = 0.dp,
+                        modifier = Modifier.glassBar(edgeOnTop = true)
+                    ) {
                         topLevelTabs.forEach { tab ->
                             val selected = currentRoute == tab.route
                             NavigationBarItem(
@@ -170,7 +175,8 @@ fun NexAgentRootNavigation(viewModel: NexAgentViewModel) {
                                     selectedIconColor = CyberCyan,
                                     selectedTextColor = CyberCyan,
                                     unselectedIconColor = TextSecondary,
-                                    unselectedTextColor = TextSecondary
+                                    unselectedTextColor = TextSecondary,
+                                    indicatorColor = CyberCyan.copy(alpha = 0.18f)
                                 )
                             )
                         }
@@ -184,7 +190,7 @@ fun NexAgentRootNavigation(viewModel: NexAgentViewModel) {
                     .padding(innerPadding)
             ) {
                 if (showChrome && useNavRail) {
-                    NavigationRail(containerColor = DeepSpaceSurface) {
+                    NavigationRail(containerColor = androidx.compose.ui.graphics.Color.Transparent) {
                         topLevelTabs.forEach { tab ->
                             val selected = currentRoute == tab.route
                             NavigationRailItem(

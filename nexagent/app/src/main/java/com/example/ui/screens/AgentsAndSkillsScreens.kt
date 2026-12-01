@@ -51,8 +51,7 @@ fun AgentDashboardScreen(viewModel: NexAgentViewModel) {
 
     LazyColumn(
         modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBlack),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -115,7 +114,6 @@ fun SkillsManagerScreen(viewModel: NexAgentViewModel) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBlack)
     ) {
         Row(
             modifier = Modifier
@@ -215,8 +213,7 @@ fun AutomationHistoryScreen(viewModel: NexAgentViewModel) {
 
     LazyColumn(
         modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBlack),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -290,8 +287,7 @@ fun RunningTasksScreen(viewModel: NexAgentViewModel) {
 
     LazyColumn(
         modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBlack),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {

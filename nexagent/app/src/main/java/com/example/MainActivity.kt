@@ -21,6 +21,7 @@ import com.example.automation.UiSystemLauncherRequest
 import com.example.automation.VoiceListeningService
 import com.example.automation.VoiceServiceState
 import com.example.ui.NexAgentViewModel
+import com.example.ui.components.GlassBackground
 import com.example.ui.navigation.NexAgentRootNavigation
 import com.example.ui.theme.NexAgentTheme
 import kotlinx.coroutines.CompletableDeferred
@@ -87,7 +88,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                NexAgentRootNavigation(viewModel = vm)
+                GlassBackground {
+                    NexAgentRootNavigation(viewModel = vm)
+                }
             }
         }
 

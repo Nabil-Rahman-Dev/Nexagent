@@ -114,8 +114,7 @@ fun HomeDashboardScreen(
 
     LazyColumn(
         modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBlack),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -416,7 +415,6 @@ fun AiChatScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBlack)
     ) {
         // Optional Vision attach bar
         Row(
@@ -497,7 +495,7 @@ fun AiChatScreen(
                         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
                     ) {
                         Surface(
-                            color = if (isUser) DeepIndigo else ElevatedCardSurface,
+                            color = if (isUser) DeepIndigo.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.08f),
                             shape = RoundedCornerShape(
                                 topStart = 18.dp,
                                 topEnd = 18.dp,
@@ -506,7 +504,7 @@ fun AiChatScreen(
                             ),
                             border = androidx.compose.foundation.BorderStroke(
                                 1.dp,
-                                if (isUser) ElectricBlue.copy(alpha = 0.6f) else Color(0xFF25325B)
+                                if (isUser) ElectricBlue.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.18f)
                             ),
                             modifier = Modifier.fillMaxWidth(0.88f)
                         ) {
@@ -546,7 +544,7 @@ fun AiChatScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(ElevatedCardAlt)
+                .background(Color.White.copy(alpha = 0.07f))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
