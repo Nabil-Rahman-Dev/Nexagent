@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">NexAgent</string>
+    <string name="accessibility_service_description">Allows NexAgent to navigate screens, tap buttons, type into non-password fields, scroll, and capture accessibility context strictly on your command.</string>
+    <string name="notification_listener_description">Allows NexAgent to read and summarize recent non-sensitive notifications on your command while filtering OTPs and passwords.</string>
+</resources>
