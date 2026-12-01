@@ -25,8 +25,6 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import androidx.core.content.ContextCompat
-import com.example.ai.cloud.CloudVoicePlayer
-import com.example.ai.cloud.GeminiTtsClient
 import com.example.domain.ListeningMode
 import com.example.domain.PreferredLanguage
 import kotlinx.coroutines.CoroutineScope
@@ -294,24 +292,6 @@ class VoiceAgentController(
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
     @Volatile private var ttsReady = false
-    private val speechScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var speakJob: Job? = null
-    private var cloudVoice: CloudVoicePlayer? = null
-    private var apiKeyProvider: (() -> String?)? = null
-    @Volatile private var cloudFailStreak = 0
-    @Volatile private var cloudBackoffUntil = 0L
-    @Volatile private var lastVoiceLang = ""
-
-    /** Words the recognizer should favour (wake phrase, names). Set by the service before listening. */
-    @Volatile var biasingPhrases: List<String> = emptyList()
-    @Volatile private var lastAlternatives: List<String> = emptyList()
-
-    /** Enables the sweet Gemini female voice (needs the BYOK key). Falls back to the on-device voice. */
-    fun attachCloudVoice(tts: GeminiTtsClient, apiKey: () -> String?) {
-        cloudVoice = CloudVoicePlayer(tts)
-        apiKeyProvider = apiKey
-    }
-
     private val speechWaiters = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
     private val _isRecordingSpeech = MutableStateFlow(false)
@@ -333,8 +313,6 @@ class VoiceAgentController(
         textToSpeech = TextToSpeech(context.applicationContext) { status ->
             ttsReady = (status == TextToSpeech.SUCCESS)
             if (ttsReady) {
-                textToSpeech?.setPitch(1.12f)
-                textToSpeech?.setSpeechRate(1.0f)
                 textToSpeech?.setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_ASSISTANT)
@@ -417,7 +395,7 @@ class VoiceAgentController(
                     language = language,
                     listeningMode = ListeningMode.TAP_TO_TALK,
                     preferOffline = preferOffline,
-                    success = { finish(ListenOutcome(it, null, false, lastAlternatives)) },
+                    success = { finish(ListenOutcome(it, null, false)) },
                     fail = { msg, code -> finish(ListenOutcome(null, msg, code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS || code == -1)) }
                 )
                 cont.invokeOnCancellation { cancelRecognition() }
@@ -428,13 +406,7 @@ class VoiceAgentController(
         }
     }
 
-    data class ListenOutcome(
-        val text: String?,
-        val error: String?,
-        val fatal: Boolean,
-        /** Every hypothesis the recognizer produced (best first) - used to catch the wake word reliably. */
-        val alternatives: List<String> = emptyList()
-    )
+    data class ListenOutcome(val text: String?, val error: String?, val fatal: Boolean)
 
     @android.annotation.SuppressLint("NewApi")
     private fun startRecognition(
@@ -512,7 +484,6 @@ class VoiceAgentController(
                     override fun onResults(results: Bundle?) {
                         _isRecordingSpeech.value = false
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        lastAlternatives = matches.orEmpty().filter { it.isNotBlank() }
                         val best = matches?.firstOrNull().orEmpty()
                         _partialTranscript.value = best
                         if (best.isNotBlank()) success(best) else fail("No speech recognized.", SpeechRecognizer.ERROR_NO_MATCH)
@@ -535,22 +506,14 @@ class VoiceAgentController(
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
                     putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                    // Shorter silence windows = the command is sent to the AI ~0.5s sooner.
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, if (preferOffline) 800L else 1000L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, if (preferOffline) 600L else 700L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 400L)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
                     if (preferOffline) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                     putExtra(
-                        RecognizerIntent.EXTRA_ADDITIONAL_LANGUAGES,
+                        "android.speech.extra.ADDITIONAL_LANGUAGES",
                         arrayOf(if (localeTag.startsWith("bn")) "en-US" else "bn-BD")
                     )
-                    val bias = biasingPhrases.filter { it.isNotBlank() }
-                    if (bias.isNotEmpty()) {
-                        // RecognizerIntent.EXTRA_BIASING_STRINGS (API 33+); older recognizers ignore it.
-                        putStringArrayListExtra("android.speech.extra.BIASING_STRINGS", ArrayList(bias))
-                    }
                 }
                 recognizer.startListening(intent)
             }.onFailure { err ->
@@ -581,76 +544,20 @@ class VoiceAgentController(
             else -> Locale.US
         }
         val res = textToSpeech?.setLanguage(targetLocale)
-        val finalLocale = if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
             textToSpeech?.language = Locale.US
-            Locale.US
-        } else targetLocale
-        pickFemaleVoice(finalLocale)
-    }
-
-    /** On-device fallback: choose the best-quality voice, preferring female ones. */
-    private fun pickFemaleVoice(locale: Locale) {
-        val tag = locale.language
-        if (tag == lastVoiceLang) return
-        val engine = textToSpeech ?: return
-        val voices = runCatching { engine.voices }.getOrNull() ?: return
-        val best = voices
-            .filter { it.locale.language == tag }
-            .filter { !(it.features ?: emptySet<String>()).contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) }
-            .maxByOrNull { v ->
-                var score = v.quality
-                val n = v.name.lowercase()
-                if (n.contains("female")) score += 1000
-                else if (n.contains("male")) score -= 1000
-                if (!v.isNetworkConnectionRequired) score += 20
-                score
-            } ?: return
-        if (runCatching { engine.setVoice(best) }.getOrDefault(TextToSpeech.ERROR) == TextToSpeech.SUCCESS) {
-            lastVoiceLang = tag
         }
     }
 
-    /** Fire-and-forget: a new utterance interrupts the previous one. */
     fun speak(text: String, language: PreferredLanguage = PreferredLanguage.AUTO) {
-        if (text.isBlank()) return
-        speakJob?.cancel()
-        stopPlaybackOnly()
-        speakJob = speechScope.launch { speakInternal(text, language) }
+        if (!ttsReady || text.isBlank()) return
+        prepareTts(text, language)
+        textToSpeech?.speak(text.take(600), TextToSpeech.QUEUE_FLUSH, null, "nexagent_tts_${System.currentTimeMillis()}")
     }
 
-    /** Speaks and suspends until finished (or ~90s), so the mic is never open while the agent talks. */
+    /** Speaks and suspends until finished (or ~25s), so the mic is never open while the agent talks. */
     suspend fun speakAndWait(text: String, language: PreferredLanguage = PreferredLanguage.AUTO) {
-        if (text.isBlank()) return
-        withTimeoutOrNull(90_000L) { speakInternal(text, language) }
-    }
-
-    private suspend fun speakInternal(text: String, language: PreferredLanguage) {
-        val cv = cloudVoice
-        val key = apiKeyProvider?.invoke()
-        if (cv != null && !key.isNullOrBlank() && System.currentTimeMillis() >= cloudBackoffUntil) {
-            // No overall timeout here: a long reply may legitimately play for a while. Each network call
-            // has its own timeout inside the TTS client, and a failed first sentence returns false.
-            val ok = cv.speak(
-                scope = speechScope,
-                apiKey = key,
-                text = text,
-                onStart = { _isSpeaking.value = true },
-                onEnd = { _isSpeaking.value = false }
-            )
-            if (ok) {
-                cloudFailStreak = 0
-                return
-            }
-            _isSpeaking.value = false
-            cloudFailStreak++
-            // Two failures in a row (offline / quota): use the device voice for a minute instead of stalling.
-            if (cloudFailStreak >= 2) cloudBackoffUntil = System.currentTimeMillis() + 60_000L
-        }
-        speakWithSystemTts(text, language)
-    }
-
-    private suspend fun speakWithSystemTts(text: String, language: PreferredLanguage) {
-        if (!ttsReady) return
+        if (!ttsReady || text.isBlank()) return
         prepareTts(text, language)
         val id = "nexagent_tts_${System.nanoTime()}"
         val waiter = CompletableDeferred<Unit>()
@@ -664,20 +571,12 @@ class VoiceAgentController(
         speechWaiters.remove(id)
     }
 
-    private fun stopPlaybackOnly() {
-        cloudVoice?.stop()
-        textToSpeech?.stop()
-    }
-
     fun stopSpeaking() {
-        speakJob?.cancel()
-        stopPlaybackOnly()
+        textToSpeech?.stop()
         _isSpeaking.value = false
     }
 
     fun shutdown() {
-        speakJob?.cancel()
-        cloudVoice?.stop()
         mainHandler.post {
             runCatching { speechRecognizer?.destroy() }
             speechRecognizer = null
