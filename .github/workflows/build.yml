@@ -35,10 +35,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # Installs cmdline-tools and accepts all SDK licenses so AGP can auto-download
-      # the platform it needs (compileSdk 36.1).
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # ubuntu-latest already ships the Android SDK. Just accept the licenses so AGP can
+      # auto-download the platform it needs (compileSdk 36.1).
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       # The repo has no gradlew / wrapper jar, so pin Gradle explicitly.
       - name: Set up Gradle
@@ -103,8 +103,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # ubuntu-latest already ships the Android SDK. Just accept the licenses so AGP can
+      # auto-download the platform it needs (compileSdk 36.1).
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
