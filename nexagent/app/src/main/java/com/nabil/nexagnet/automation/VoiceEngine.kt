@@ -580,7 +580,7 @@ class VoiceAgentController(
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
                     if (preferOffline) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                     putExtra(
-                        RecognizerIntent.EXTRA_ADDITIONAL_LANGUAGES,
+                        "android.speech.extra.ADDITIONAL_LANGUAGES",
                         arrayOf(if (localeTag.startsWith("bn")) "en-US" else "bn-BD")
                     )
                     val bias = biasingPhrases.filter { it.isNotBlank() }
