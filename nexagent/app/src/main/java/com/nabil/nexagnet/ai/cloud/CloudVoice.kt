@@ -187,6 +187,16 @@ class CloudVoicePlayer(private val tts: GeminiTtsClient) {
         return playedAny || stopped
     }
 
+    /** Synthesizes short, frequently used phrases ahead of time so they play instantly later. */
+    suspend fun prefetch(apiKey: String, phrases: List<String>) {
+        for (phrase in phrases) {
+            val chunk = splitSentences(phrase).firstOrNull() ?: continue
+            if (synchronized(cache) { cache.containsKey(chunk) }) continue
+            val pcm = tts.synthesize(apiKey, chunk) ?: continue
+            synchronized(cache) { cache[chunk] = pcm }
+        }
+    }
+
     private suspend fun play(pcm: PcmAudio) = withContext(Dispatchers.IO) {
         val minBuf = AudioTrack.getMinBufferSize(
             pcm.sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT

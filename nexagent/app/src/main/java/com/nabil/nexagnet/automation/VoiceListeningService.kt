@@ -25,6 +25,7 @@ import com.nabil.nexagnet.MainActivity
 import com.nabil.nexagnet.NexAgentApp
 import com.nabil.nexagnet.R
 import com.nabil.nexagnet.domain.PreferredLanguage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -158,7 +159,7 @@ class VoiceListeningService : Service() {
                 bubble?.setState(st)
                 updateNotification(
                     when (st) {
-                        AgentActivityState.IDLE -> "Standing by"
+                        AgentActivityState.IDLE -> "Always listening - say your wake phrase"
                         AgentActivityState.LISTENING -> "Listening..."
                         AgentActivityState.THINKING -> "Thinking..."
                         AgentActivityState.SPEAKING -> "Speaking..."
@@ -177,8 +178,35 @@ class VoiceListeningService : Service() {
             }
         }
 
-        wakeLoopJob = serviceScope.launch { runWakeLoop() }
+        // Warm the voice: common acknowledgements are generated now, not while the user waits.
+        c.voiceAgentController.prefetchCommonPhrases()
+
+        // Starting the agent means "stay active": make sure the wake-word loop is switched on.
+        serviceScope.launch {
+            runCatching {
+                val p = c.preferencesRepository.settingsFlow.first()
+                if (!p.wakeWordEnabled) {
+                    c.preferencesRepository.setWakeWordConfig(p.wakeWordPhrase, true, p.wakeWordSensitivity)
+                }
+            }
+        }
+
+        // The loop must never die: any unexpected error just restarts it after a short pause.
+        wakeLoopJob = serviceScope.launch {
+            while (currentCoroutineContext().isActive) {
+                try {
+                    runWakeLoop()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    delay(3_000L)
+                }
+            }
+        }
     }
+
+    private fun micGranted(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     // ---------------------------------------------------------------- wake word loop
 
@@ -202,8 +230,14 @@ class VoiceListeningService : Service() {
             c.voiceAgentController.biasingPhrases = listOf(prefs.wakeWordPhrase)
             val out = c.voiceAgentController.listenOnce(prefs.preferredLanguage, preferOffline = true, timeoutMs = 9_000L)
             if (out.fatal) {
-                stopListeningAndSelf()
-                return
+                if (!micGranted()) {
+                    stopListeningAndSelf()
+                    return
+                }
+                // Speech service temporarily unavailable: stay alive and retry instead of shutting down.
+                c.wakeWordEngine.updateLoopTelemetry(listening = false, status = "Speech service unavailable - retrying")
+                delay(8_000L)
+                continue
             }
             // Check every hypothesis the recognizer produced, not just the first: far fewer missed wake words.
             val candidates = (listOf(out.text) + out.alternatives)
@@ -212,7 +246,8 @@ class VoiceListeningService : Service() {
                 .distinct()
             if (candidates.isEmpty()) {
                 failures++
-                delay(if (failures < 3) 100L else (failures * 400L).coerceAtMost(4_000L))
+                // Keep the dead time between listens tiny: a wake word spoken while we sleep is a missed wake word.
+                delay(if (failures < 3) 100L else (failures * 100L).coerceAtMost(600L))
                 continue
             }
             failures = 0
@@ -278,7 +313,8 @@ class VoiceListeningService : Service() {
                 voice.biasingPhrases = listOf(prefs.wakeWordPhrase)
                 val out = voice.listenOnce(prefs.preferredLanguage, preferOffline = false, timeoutMs = if (turns == 0) 11_000L else 7_000L)
                 if (out.fatal) {
-                    stopListeningAndSelf()
+                    if (!micGranted()) stopListeningAndSelf()
+                    // otherwise just end this conversation; the wake loop keeps running
                     return
                 }
                 text = out.text
@@ -417,6 +453,7 @@ class VoiceListeningService : Service() {
             .setContentTitle("NexAgent is active")
             .setContentText(contentText)
             .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppIntent)
             .addAction(0, "TALK", talkIntent)

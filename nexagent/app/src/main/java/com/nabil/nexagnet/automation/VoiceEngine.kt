@@ -312,6 +312,18 @@ class VoiceAgentController(
         apiKeyProvider = apiKey
     }
 
+    /** Pre-generates the short acknowledgements ("Yes?", "Okay.") so the agent answers a wake-up instantly. */
+    fun prefetchCommonPhrases() {
+        val cv = cloudVoice ?: return
+        val key = apiKeyProvider?.invoke()
+        if (key.isNullOrBlank()) return
+        speechScope.launch {
+            runCatching {
+                cv.prefetch(key, listOf("Yes?", "Okay.", "জি, বলুন?", "ঠিক আছে।"))
+            }
+        }
+    }
+
     private val speechWaiters = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
     private val _isRecordingSpeech = MutableStateFlow(false)
@@ -325,6 +337,9 @@ class VoiceAgentController(
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+    @Volatile private var lastRmsPublishMs = 0L
+    @Volatile private var lastRmsLevel = -1f
 
     private val _micLevel = MutableStateFlow(0f)
     val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
@@ -479,9 +494,16 @@ class VoiceAgentController(
 
                     override fun onBeginningOfSpeech() {}
                     override fun onRmsChanged(rmsdB: Float) {
-                        val level = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                        _micLevel.value = level
-                        wakeWordEngine.updateLoopTelemetry(listening = true, level = level)
+                        // Publish at most ~8 times a second in coarse steps; per-frame updates made the UI lag.
+                        val raw = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                        val level = Math.round(raw * 5f) / 5f
+                        val nowMs = System.currentTimeMillis()
+                        if (level != lastRmsLevel && nowMs - lastRmsPublishMs >= 120L) {
+                            lastRmsLevel = level
+                            lastRmsPublishMs = nowMs
+                            _micLevel.value = level
+                            wakeWordEngine.updateLoopTelemetry(listening = true, level = level)
+                        }
                     }
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {

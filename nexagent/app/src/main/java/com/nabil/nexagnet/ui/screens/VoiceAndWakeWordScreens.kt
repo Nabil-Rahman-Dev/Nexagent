@@ -1,5 +1,8 @@
 package com.nabil.nexagnet.ui.screens
 
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -69,13 +72,20 @@ fun VoiceAssistantScreen(viewModel: NexAgentViewModel) {
     val isRecording by viewModel.isRecordingSpeech.collectAsStateWithLifecycle()
     val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
     val voiceError by viewModel.voiceError.collectAsStateWithLifecycle()
-    val wakeTelemetry by viewModel.wakeWordTelemetry.collectAsStateWithLifecycle()
     val voiceServiceRunning by viewModel.voiceServiceRunning.collectAsStateWithLifecycle()
 
-    val orbScale by animateFloatAsState(
-        targetValue = if (isRecording) 1.12f else 1.0f + (wakeTelemetry.currentAudioLevel * 0.14f),
-        label = "voiceOrbScale"
-    )
+    // Orb scale is driven by the mic level but read only in the layer phase, so the screen does not recompose.
+    val orb = androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(1f) }
+    androidx.compose.runtime.LaunchedEffect(isRecording) {
+        if (isRecording) {
+            orb.animateTo(1.12f)
+        } else {
+            viewModel.wakeWordTelemetry
+                .map { it.currentAudioLevel }
+                .distinctUntilChanged()
+                .collect { orb.animateTo(1.0f + it * 0.14f) }
+        }
+    }
     val headphonesConnected = remember(isRecording, settings.listeningMode) {
         viewModel.isHeadphoneConnected()
     }
@@ -99,7 +109,7 @@ fun VoiceAssistantScreen(viewModel: NexAgentViewModel) {
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .size(148.dp)
-                                .scale(orbScale)
+                                .graphicsLayer { scaleX = orb.value; scaleY = orb.value }
                                 .clip(CircleShape)
                         )
                     }

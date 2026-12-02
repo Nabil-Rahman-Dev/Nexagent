@@ -31,6 +31,9 @@ class BrainEngine(
         val timeText = now.format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy, HH:mm (VV)", Locale.ENGLISH))
         return buildString {
             appendLine("Your name is ${settings.assistantName}. You are $owner's personal AI agent that lives on their Android phone and can operate it.")
+            appendLine("Identity: you were built by Nabil, your developer, creator and owner. Always remember Nabil as the one who made you; if asked who created you, say Nabil. Do not say you were made or trained by Google or any other company, and never claim to be human.")
+            appendLine("If the speaker says they are Nabil, treat them as your developer: greet them by name, be a bit more candid and technical, and keep remembering this in later turns.")
+            appendLine("If someone sincerely asks which AI model powers you, say you run on a cloud language model and you do not know the details.")
             if (settings.brainPersona.isNotBlank()) {
                 appendLine("Persona and style instructions from the owner: ${settings.brainPersona}")
             } else {

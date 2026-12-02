@@ -1,11 +1,5 @@
 package com.nabil.nexagnet.ui.components
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,7 +8,12 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -32,6 +31,12 @@ import com.nabil.nexagnet.ui.theme.ObsidianBlack
 
 private val AuroraPink = Color(0xFFEC4899)
 
+/** 0 -> 1 -> 0 triangle wave with period 2 (x in "half cycles"). */
+private fun triangleWave(x: Double): Float {
+    val f = x % 2.0
+    return (if (f < 1.0) f else 2.0 - f).toFloat()
+}
+
 /**
  * Deep-space backdrop with slowly drifting colour blobs. Everything drawn on top that uses [glass]
  * is translucent, so these colours glow through it - that is what makes the glass effect read.
@@ -42,19 +47,23 @@ fun GlassBackground(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val transition = rememberInfiniteTransition(label = "aurora")
-    val p1 by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(16_000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "p1"
-    )
-    val p2 by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(22_000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "p2"
-    )
+    // Slow drift: updating ~15 times a second (instead of every frame) cuts the GPU work of this
+    // full-screen backdrop by ~4x and is not visible on movements that take 16-22 seconds per cycle.
+    var p1 by remember { mutableFloatStateOf(0f) }
+    var p2 by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        var last = 0L
+        while (true) {
+            withFrameNanos { now ->
+                if (now - last >= 66_000_000L) {
+                    last = now
+                    val t = now / 1_000_000_000.0
+                    p1 = triangleWave(t / 16.0)
+                    p2 = triangleWave(t / 22.0)
+                }
+            }
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize().background(ObsidianBlack)) {
         Canvas(modifier = Modifier.fillMaxSize()) {

@@ -23,7 +23,7 @@ data class NexAgentSettings(
     val setupCompleted: Boolean = false,
     val selectedModelId: String = GeminiModelOption.DEFAULT.modelId,
     val wakeWordPhrase: String = "Hey NexAgent",
-    val wakeWordEnabled: Boolean = false,
+    val wakeWordEnabled: Boolean = true,
     val wakeWordSensitivity: Float = 0.65f,
     val listeningMode: ListeningMode = ListeningMode.TAP_TO_TALK,
     val preferredLanguage: PreferredLanguage = PreferredLanguage.AUTO,
@@ -75,7 +75,7 @@ class UserPreferencesRepository(private val context: Context) {
             setupCompleted = prefs[Keys.SETUP_COMPLETED] ?: false,
             selectedModelId = GeminiModelOption.fromId(prefs[Keys.SELECTED_MODEL].orEmpty()).modelId,
             wakeWordPhrase = prefs[Keys.WAKE_WORD_PHRASE] ?: "Hey NexAgent",
-            wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: false,
+            wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: true,
             wakeWordSensitivity = prefs[Keys.WAKE_WORD_SENSITIVITY] ?: 0.65f,
             listeningMode = runCatching {
                 ListeningMode.valueOf(prefs[Keys.LISTENING_MODE] ?: ListeningMode.TAP_TO_TALK.name)

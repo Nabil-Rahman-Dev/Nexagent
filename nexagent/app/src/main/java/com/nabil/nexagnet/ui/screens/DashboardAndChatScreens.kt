@@ -1,5 +1,8 @@
 package com.nabil.nexagnet.ui.screens
 
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -109,14 +112,21 @@ fun HomeDashboardScreen(
     val isRecording by viewModel.isRecordingSpeech.collectAsStateWithLifecycle()
     val partial by viewModel.partialTranscript.collectAsStateWithLifecycle()
     val voiceError by viewModel.voiceError.collectAsStateWithLifecycle()
-    val wakeTelemetry by viewModel.wakeWordTelemetry.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) { viewModel.refreshSystemStatus() }
 
-    val orbScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (isRecording) 1.10f else 1.0f + (wakeTelemetry.currentAudioLevel * 0.10f),
-        label = "homeOrb"
-    )
+    // Orb scale is driven by the mic level but read only in the layer phase, so the screen does not recompose.
+    val orb = androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(1f) }
+    androidx.compose.runtime.LaunchedEffect(isRecording) {
+        if (isRecording) {
+            orb.animateTo(1.10f)
+        } else {
+            viewModel.wakeWordTelemetry
+                .map { it.currentAudioLevel }
+                .distinctUntilChanged()
+                .collect { orb.animateTo(1.0f + it * 0.10f) }
+        }
+    }
     val micGranted = perms.microphone == PermissionState.GRANTED
     val cloudReady = hasKey && !settings.localOnlyMode
 
@@ -153,7 +163,7 @@ fun HomeDashboardScreen(
             Box(
                 modifier = Modifier
                     .size(190.dp)
-                    .scale(orbScale)
+                    .graphicsLayer { scaleX = orb.value; scaleY = orb.value }
                     .clip(CircleShape)
                     .clickable(enabled = !emergencyHalted) {
                         if (isRecording) viewModel.stopTapToTalk() else viewModel.startTapToTalk()

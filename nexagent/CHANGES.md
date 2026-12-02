@@ -47,3 +47,21 @@
 - CI: new `.github/workflows/build.yml` (Gradle 9.3.1 pinned, SDK licenses, debug keystore, `.env.example` recreated
   if missing, error summary printed at the end of the log, signed release on tags).
 - Added `.env.example` (placeholder key only).
+
+# v1.2.2 (always-on + speed)
+
+- Always active: the wake-word loop is now ON by default and is switched on whenever the agent starts, so it no longer
+  sits at "Standing by" waiting for TALK. The loop restarts itself after any unexpected error, and a temporarily
+  unavailable speech service no longer shuts the whole agent down (it retries); it only stops if the mic permission is revoked.
+- Lag: mic-level updates are throttled (~8/s, coarse steps) and the home/voice orb is driven from the layer phase,
+  so the whole screen no longer recomposes while listening. The aurora backdrop updates ~15x/s instead of every frame.
+- Persona: the agent knows Nabil is its developer, creator and owner and does not claim to be made by Google.
+
+# v1.2.3 (faster, smarter, steadier)
+
+- Faster: the short acknowledgements ("Yes?", "Okay.", and the Bangla ones) are generated when the agent starts, so a
+  wake-up is answered instantly instead of waiting for a text-to-speech round trip.
+- Always on: the pause between two listening rounds in quiet rooms was up to 4 s (wake words said in that gap were missed);
+  it is now at most 0.6 s. The service notification is flagged as a service notification.
+- Smarter: the planning prompt now asks ONE short clarifying question when a detail is missing, uses the fewest steps,
+  answers small talk directly, uses remembered facts to resolve names, and never stores passwords/OTPs/card numbers.
