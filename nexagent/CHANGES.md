@@ -26,3 +26,24 @@
 ## UI
 - Animated aurora backdrop + frosted glass cards, glass top bar and bottom navigation, glass chat bubbles and composer
   (`ui/components/GlassKit.kt`).
+
+# v1.2
+
+- Package / applicationId is now `com.nabil.nexagnet` (sources moved, manifest and tests updated).
+  Because the ID changed, Android installs it as a NEW app; uninstall the old build first.
+- Navigation reduced to 3 tabs: Home, Chat, Settings. Every other screen is reached from the Settings list.
+- Home: one mic button, a setup card only when something needs attention, six quick commands.
+- Chat: only input, mic and send (screen-context chip appears only when allowed). Developer labels removed from bubbles.
+- Emergency stop is a small icon (Home and Chat only).
+- Offline command parser now understands: call, SMS, alarm, timer, media keys, play on YouTube, silent/vibrate/normal,
+  navigate to, lock screen, battery/time - in English and Bangla (including Bangla digits).
+- AI-Studio references removed from build files and comments.
+
+# v1.2.1 (build fixes)
+
+- Gradle: KSP plugin 2.3.5 -> 2.3.12 and google-services 4.5.0 -> 4.4.4 (the old versions do not exist on Maven).
+- VoiceEngine: `RecognizerIntent.EXTRA_ADDITIONAL_LANGUAGES` is not in the SDK; the same extra is now passed by its
+  string key. On-device recognizer is only used on API 33+ (`isOnDeviceRecognitionAvailable` needs 33).
+- CI: new `.github/workflows/build.yml` (Gradle 9.3.1 pinned, SDK licenses, debug keystore, `.env.example` recreated
+  if missing, error summary printed at the end of the log, signed release on tags).
+- Added `.env.example` (placeholder key only).
