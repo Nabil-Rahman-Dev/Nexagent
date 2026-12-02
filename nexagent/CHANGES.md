@@ -39,29 +39,38 @@
   navigate to, lock screen, battery/time - in English and Bangla (including Bangla digits).
 - AI-Studio references removed from build files and comments.
 
-# v1.2.1 (build fixes)
+# v1.3 - in-app agent
 
-- Gradle: KSP plugin 2.3.5 -> 2.3.12 and google-services 4.5.0 -> 4.4.4 (the old versions do not exist on Maven).
-- VoiceEngine: `RecognizerIntent.EXTRA_ADDITIONAL_LANGUAGES` is not in the SDK; the same extra is now passed by its
-  string key. On-device recognizer is only used on API 33+ (`isOnDeviceRecognitionAvailable` needs 33).
-- CI: new `.github/workflows/build.yml` (Gradle 9.3.1 pinned, SDK licenses, debug keystore, `.env.example` recreated
-  if missing, error summary printed at the end of the log, signed release on tags).
-- Added `.env.example` (placeholder key only).
+- Agent loop: up to 25 rounds. After every UI step the app waits for the screen to settle, re-reads it
+  (60 visible items with labels, kind and coordinates) and asks the AI for the next step. A failed step no longer ends
+  the task - the AI looks again and tries another way (stops after 3 failures in a row).
+- Chained commands ("open YouTube and search ...") now go to the cloud agent instead of the offline parser.
+- Accessibility: `click_by_text` matches text/description/hint/id with ranking and falls back to a gesture tap;
+  `type_text` focuses the field, falls back to paste, and can submit (`submit=true`); new `press_enter` skill;
+  scrolling targets the main list.
+- Safety: clicking labels like Send/Pay/Buy/Delete/Post asks the user to confirm first; passwords/OTP stay blocked.
+- Voice: command listening waits longer for the end of speech (1.8 s) so long commands are heard completely.
+- Home shows "Turn on Accessibility" when the service is off (without it the app can only open apps).
 
-# v1.2.2 (always-on + speed)
+# v1.4 - auto reply and conversation
 
-- Always active: the wake-word loop is now ON by default and is switched on whenever the agent starts, so it no longer
-  sits at "Standing by" waiting for TALK. The loop restarts itself after any unexpected error, and a temporarily
-  unavailable speech service no longer shuts the whole agent down (it retries); it only stops if the mic permission is revoked.
-- Lag: mic-level updates are throttled (~8/s, coarse steps) and the home/voice orb is driven from the layer phase,
-  so the whole screen no longer recomposes while listening. The aurora backdrop updates ~15x/s instead of every frame.
-- Persona: the agent knows Nabil is its developer, creator and owner and does not claim to be made by Google.
+- New Settings > Auto reply screen (it used to be buried in General). Modes: Off / Ask first / Auto.
+- Auto mode now also texts SAVED contacts after a missed call (AI-written, 1 per contact per 30 min, needs SMS +
+  Contacts permission) and, when the voice assistant is running and idle, tells you by voice who messaged/called and
+  what it answered.
+- Auto-reply no longer skips silently: no key, Local-Only mode, sensitive text etc. are written to the Security log.
+- Voice conversation: spoken-style replies (1-3 sentences, no markdown/emoji), task confirmations in a full sentence,
+  one clarifying question when unsure, up to 40 turns, tolerates one quiet round before ending.
 
-# v1.2.3 (faster, smarter, steadier)
+# v1.5 - speed and accuracy
 
-- Faster: the short acknowledgements ("Yes?", "Okay.", and the Bangla ones) are generated when the agent starts, so a
-  wake-up is answered instantly instead of waiting for a text-to-speech round trip.
-- Always on: the pause between two listening rounds in quiet rooms was up to 4 s (wake words said in that gap were missed);
-  it is now at most 0.6 s. The service notification is flagged as a service notification.
-- Smarter: the planning prompt now asks ONE short clarifying question when a detail is missing, uses the fewest steps,
-  answers small talk directly, uses remembered facts to resolve names, and never stores passwords/OTPs/card numbers.
+- LAG ROOT CAUSE: the Accessibility service walked the whole UI tree on every window-content event (many times a
+  second in every app) and published it to nobody. It now does nothing on events; the screen is read only on demand.
+  Event types reduced to window changes, timeout 300 ms.
+- Listening: conversation turns now use our own recorder with adaptive voice-activity detection and Gemini
+  transcription (Bangla, English and mixed). The phone recognizer remains the fallback and the wake-word listener.
+  Wake word / names are passed as spelling hints.
+- Speed: "Yes?" / "Okay." are pre-downloaded; UI settle checks every 150 ms (was 300 ms + longer waits).
+- Actions: new `click_element(index)` taps exactly the numbered item the AI saw (works for unlabeled icons and
+  duplicate labels); Send/Pay/Delete safeguards also apply to it.
+- UI: aurora background is drawn once and moved by the GPU layer; Home no longer recomposes on every audio frame.

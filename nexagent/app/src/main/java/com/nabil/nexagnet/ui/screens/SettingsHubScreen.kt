@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
@@ -52,6 +53,7 @@ private val hubGroups = listOf(
         listOf(
             HubItem("Voice", "Listening mode and speech", Icons.Filled.Mic, NexRoute.VOICE_ASSISTANT),
             HubItem("Wake word", "Name that wakes the assistant", Icons.Filled.GraphicEq, NexRoute.WAKE_WORD),
+            HubItem("Auto reply", "Answers messages and missed calls", Icons.AutoMirrored.Filled.Reply, NexRoute.AUTO_REPLY),
             HubItem("Skills", "What the assistant can do", Icons.Filled.Extension, NexRoute.SKILLS)
         )
     ),

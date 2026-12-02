@@ -26,7 +26,8 @@ data class UiNodeSummary(
     val editable: Boolean,
     val scrollable: Boolean,
     val isPassword: Boolean,
-    val bounds: Rect
+    val bounds: Rect,
+    val hint: String = ""
 )
 
 data class ScreenSnapshot(
@@ -34,20 +35,28 @@ data class ScreenSnapshot(
     val nodes: List<UiNodeSummary>,
     val capturedAt: Long = System.currentTimeMillis()
 ) {
-    fun summarizeForAgent(maxItems: Int = 30): String {
-        val visible = nodes.filter { !it.isPassword && (it.text.isNotBlank() || it.contentDesc.isNotBlank() || it.editable) }
+    /** Cheap signature used to detect when the screen has stopped changing. */
+    fun fingerprint(): Int =
+        (packageName + nodes.joinToString("|") { it.text + it.contentDesc + it.hint }).hashCode()
+
+    fun summarizeForAgent(maxItems: Int = 60): String {
+        val visible = nodes
+            .filter { !it.isPassword && (it.text.isNotBlank() || it.contentDesc.isNotBlank() || it.hint.isNotBlank() || it.editable || it.clickable || it.scrollable) }
             .take(maxItems)
-        if (visible.isEmpty()) return "Package: $packageName (no readable non-sensitive UI text nodes)"
+        AccessibilityBridge.lastAgentView = visible
+        if (visible.isEmpty()) return "Active App: $packageName (no readable UI elements - the screen may be a game, video or custom-drawn view)"
         return buildString {
             appendLine("Active App: $packageName")
             visible.forEachIndexed { idx, node ->
-                val label = node.text.ifBlank { node.contentDesc }
-                val flags = buildList {
-                    if (node.clickable) add("clickable")
-                    if (node.editable) add("editable")
-                    if (node.scrollable) add("scrollable")
-                }.joinToString(",")
-                appendLine("[$idx] \"$label\" ($flags) @(${node.bounds.centerX()},${node.bounds.centerY()})")
+                val idName = node.viewId.substringAfterLast('/').take(32)
+                val label = node.text.ifBlank { node.contentDesc }.ifBlank { node.hint }.ifBlank { if (idName.isNotBlank()) "<$idName>" else "<unlabeled>" }
+                val kind = when {
+                    node.editable -> "input"
+                    node.scrollable -> "list"
+                    node.clickable -> "button"
+                    else -> "text"
+                }
+                appendLine("[$idx] $kind \"${label.take(80)}\" @(${node.bounds.centerX()},${node.bounds.centerY()})")
             }
         }
     }
@@ -66,6 +75,18 @@ object AccessibilityBridge {
     fun setConnected(service: NexAgentAccessibilityService?) {
         serviceInstance = service
         _isConnected.value = service != null
+    }
+
+    /** The indexed items the AI last saw, so "click_element(index)" taps exactly what it meant. */
+    @Volatile
+    var lastAgentView: List<UiNodeSummary> = emptyList()
+
+    fun labelAt(index: Int): String =
+        lastAgentView.getOrNull(index)?.let { it.text.ifBlank { it.contentDesc }.ifBlank { it.hint } }.orEmpty()
+
+    suspend fun tapElement(index: Int): Boolean {
+        val node = lastAgentView.getOrNull(index) ?: return false
+        return serviceInstance?.dispatchTap(node.bounds.exactCenterX(), node.bounds.exactCenterY()) == true
     }
 
     fun updateScreen(snapshot: ScreenSnapshot) {
@@ -114,6 +135,16 @@ object AccessibilityBridge {
     fun clickNodeByText(query: String): Boolean =
         serviceInstance?.clickByText(query) == true
 
+    suspend fun clickSmart(label: String): Boolean =
+        serviceInstance?.clickSmart(label) == true
+
+    suspend fun typeSmart(text: String, hint: String?, submit: Boolean): Pair<Boolean, String> =
+        serviceInstance?.typeSmart(text, hint, submit)
+            ?: (false to "Accessibility Service is not enabled.")
+
+    suspend fun pressEnter(): Boolean =
+        serviceInstance?.pressEnter() == true
+
     fun scrollScreen(forward: Boolean): Boolean =
         serviceInstance?.scrollActiveWindow(forward) == true
 
@@ -136,12 +167,8 @@ class NexAgentAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-            event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-        ) {
-            extractScreenSnapshot()?.let { AccessibilityBridge.updateScreen(it) }
-        }
+        // Intentionally empty. The screen is read on demand (captureCurrentScreen) only when the agent needs it;
+        // walking the whole UI tree on every content-change event made every app on the phone laggy.
     }
 
     override fun onInterrupt() {
@@ -157,7 +184,7 @@ class NexAgentAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return null
         val pkg = root.packageName?.toString() ?: "unknown"
         val collected = mutableListOf<UiNodeSummary>()
-        traverseNode(root, collected, maxNodes = 80)
+        traverseNode(root, collected, maxNodes = 140)
         return ScreenSnapshot(packageName = pkg, nodes = collected)
     }
 
@@ -167,12 +194,14 @@ class NexAgentAccessibilityService : AccessibilityService() {
         maxNodes: Int
     ) {
         if (node == null || out.size >= maxNodes) return
+        if (!node.isVisibleToUser) return
         val rect = Rect()
         node.getBoundsInScreen(rect)
         val isPwd = node.isPassword
         val text = if (isPwd) "" else (node.text?.toString() ?: "")
         val desc = if (isPwd) "" else (node.contentDescription?.toString() ?: "")
-        if (text.isNotBlank() || desc.isNotBlank() || node.isClickable || node.isEditable || node.isScrollable) {
+        val hintText = if (isPwd || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) "" else (node.hintText?.toString() ?: "")
+        if (text.isNotBlank() || desc.isNotBlank() || hintText.isNotBlank() || node.isClickable || node.isEditable || node.isScrollable) {
             out.add(
                 UiNodeSummary(
                     text = text,
@@ -183,7 +212,8 @@ class NexAgentAccessibilityService : AccessibilityService() {
                     editable = node.isEditable,
                     scrollable = node.isScrollable,
                     isPassword = isPwd,
-                    bounds = rect
+                    bounds = rect,
+                    hint = hintText
                 )
             )
         }
@@ -210,73 +240,156 @@ class NexAgentAccessibilityService : AccessibilityService() {
 
     fun scrollActiveWindow(forward: Boolean): Boolean {
         val root = rootInActiveWindow ?: return false
-        val scrollable = findFirstScrollable(root) ?: return false
-        val action = if (forward) {
-            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-        } else {
-            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        }
-        return scrollable.performAction(action)
+        val all = mutableListOf<AccessibilityNodeInfo>()
+        collectScrollable(root, all)
+        // The biggest scrollable area is almost always the main content list.
+        val target = all.maxByOrNull {
+            val r = Rect(); it.getBoundsInScreen(r); r.width().toLong() * r.height()
+        } ?: return false
+        val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        return target.performAction(action)
     }
 
-    private fun findFirstScrollable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        if (node == null) return null
-        if (node.isScrollable) return node
-        for (i in 0 until node.childCount) {
-            findFirstScrollable(node.getChild(i))?.let { return it }
+    private fun collectScrollable(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
+        if (node == null || !node.isVisibleToUser) return
+        if (node.isScrollable) out.add(node)
+        for (i in 0 until node.childCount) collectScrollable(node.getChild(i), out)
+    }
+
+    /**
+     * Taps the best match for [query]: exact label > prefix > contains, looking at text, content
+     * description, hint and view id. Clicks the element (or a clickable parent); if that is not
+     * possible it taps the element's centre with a gesture.
+     */
+    suspend fun clickSmart(query: String): Boolean {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return false
+        val root = rootInActiveWindow ?: return false
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestScore = 0
+
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null || !n.isVisibleToUser) return
+            val labels = listOf(
+                n.text?.toString().orEmpty(),
+                n.contentDescription?.toString().orEmpty(),
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) n.hintText?.toString().orEmpty() else ""
+            ).map { it.lowercase() }.filter { it.isNotEmpty() }
+            var score = 0
+            for (label in labels) {
+                score = maxOf(
+                    score,
+                    when {
+                        label == q -> 100
+                        label.startsWith(q) -> 80
+                        label.contains(q) -> 60
+                        label.length >= 3 && q.contains(label) -> 40
+                        else -> 0
+                    }
+                )
+            }
+            if (score == 0) {
+                val id = n.viewIdResourceName.orEmpty().lowercase().substringAfterLast('/')
+                if (id.isNotEmpty() && id.contains(q.replace(' ', '_'))) score = 50
+            }
+            if (score > 0) {
+                if (n.isClickable) score += 10
+                if (score > bestScore) {
+                    bestScore = score
+                    bestNode = n
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
         }
-        return null
+        walk(root)
+
+        val target = bestNode ?: return false
+        var cur: AccessibilityNodeInfo? = target
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (cur.isClickable && cur.isEnabled && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            cur = cur.parent
+            depth++
+        }
+        val r = Rect()
+        target.getBoundsInScreen(r)
+        return if (r.width() > 0 && r.height() > 0) dispatchTap(r.exactCenterX(), r.exactCenterY()) else false
+    }
+
+    /** Types into the best editable field (never passwords), optionally pressing search/enter afterwards. */
+    suspend fun typeSmart(text: String, hintQuery: String?, submit: Boolean): Pair<Boolean, String> {
+        val root = rootInActiveWindow ?: return false to "No active window found."
+        val editables = mutableListOf<AccessibilityNodeInfo>()
+        collectEditable(root, editables)
+        if (editables.isEmpty()) {
+            return false to "No input field on screen. Tap the search or text box first, then type."
+        }
+        val target = (if (!hintQuery.isNullOrBlank()) {
+            editables.firstOrNull {
+                val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) it.hintText?.toString().orEmpty() else ""
+                hint.contains(hintQuery, true) ||
+                    it.contentDescription?.toString().orEmpty().contains(hintQuery, true) ||
+                    it.viewIdResourceName.orEmpty().contains(hintQuery, true)
+            }
+        } else null) ?: editables.firstOrNull { it.isFocused } ?: editables.first()
+
+        if (target.isPassword) return false to "Blocked: target field is a password input. Manual entry required."
+
+        target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        kotlinx.coroutines.delay(150L)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        var ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (!ok) {
+            // Some apps reject SET_TEXT: paste through the clipboard instead.
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("NexAgent", text))
+                ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            }
+        }
+        if (!ok) return false to "The field rejected text entry."
+        if (submit) {
+            kotlinx.coroutines.delay(300L)
+            pressEnter()
+        }
+        return true to if (submit) "Typed and submitted '${text.take(40)}'." else "Typed '${text.take(40)}'."
+    }
+
+    /** Presses the keyboard's enter/search action on the focused field, or taps a Search/Go button. */
+    suspend fun pressEnter(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (focused != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) return true
+        }
+        // Deliberately no "Send": sending messages goes through the confirmation policy.
+        for (label in listOf("Search", "Go", "Done", "সার্চ", "খুঁজুন")) {
+            if (clickSmart(label)) return true
+        }
+        return false
+    }
+
+    private fun collectEditable(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
+        if (node == null || !node.isVisibleToUser) return
+        if (node.isEditable && !node.isPassword) out.add(node)
+        for (i in 0 until node.childCount) collectEditable(node.getChild(i), out)
     }
 
     fun typeIntoNonPasswordField(text: String, hintQuery: String?): Pair<Boolean, String> {
         val root = rootInActiveWindow ?: return false to "No active window found."
-        val target = findEditableNode(root, hintQuery)
+        val editables = mutableListOf<AccessibilityNodeInfo>()
+        collectEditable(root, editables)
+        val target = editables.firstOrNull { it.isFocused } ?: editables.firstOrNull()
             ?: return false to "No editable text field found on screen."
-
-        if (target.isPassword) {
-            return false to "Blocked: target field is a password input. Manual entry required."
-        }
-
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        return if (ok) {
-            true to "Entered text into field."
-        } else {
-            false to "Target field rejected programmatic text entry."
-        }
-    }
-
-    private fun findEditableNode(node: AccessibilityNodeInfo?, hintQuery: String?): AccessibilityNodeInfo? {
-        if (node == null) return null
-        if (node.isEditable && !node.isPassword) {
-            if (hintQuery.isNullOrBlank()) return node
-            val hint = node.hintText?.toString().orEmpty()
-            val desc = node.contentDescription?.toString().orEmpty()
-            val id = node.viewIdResourceName.orEmpty()
-            if (hint.contains(hintQuery, true) || desc.contains(hintQuery, true) || id.contains(hintQuery, true)) {
-                return node
-            }
-        }
-        for (i in 0 until node.childCount) {
-            findEditableNode(node.getChild(i), hintQuery)?.let { return it }
-        }
-        // Fallback: if hint didn't match, return any focused non-password editable node
-        if (!hintQuery.isNullOrBlank()) {
-            return findFocusedEditable(rootInActiveWindow)
-        }
-        return null
-    }
-
-    private fun findFocusedEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        if (node == null) return null
-        if (node.isEditable && node.isFocused && !node.isPassword) return node
-        for (i in 0 until node.childCount) {
-            findFocusedEditable(node.getChild(i))?.let { return it }
-        }
-        return null
+        return if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) true to "Entered text into field."
+        else false to "Target field rejected programmatic text entry."
     }
 
     suspend fun dispatchTap(x: Float, y: Float): Boolean {

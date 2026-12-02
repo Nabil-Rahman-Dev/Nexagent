@@ -409,7 +409,7 @@ class SkillRegistry {
             AgentSkill(
                 id = "click_by_text",
                 name = "Tap UI Element by Text",
-                description = "Finds a visible button/label matching text and taps it via Accessibility.",
+                description = "Taps the visible button, tab, icon or list item whose text/description best matches the label (also matches hints and ids). Use the exact label from the screen list.",
                 agentOwner = AgentRole.PHONE_AGENT,
                 inputSchema = listOf(SkillParamSpec("label", SkillParamType.STRING, true, "Visible button or label text")),
                 outputSchema = "{clicked: boolean}",
@@ -420,7 +420,7 @@ class SkillRegistry {
                     return@AgentSkill SkillResult.Failure(NexAgentError.AccessibilityDisabled, NexAgentError.AccessibilityDisabled.detail)
                 }
                 val label = args["label"] as String
-                if (AccessibilityBridge.clickNodeByText(label)) {
+                if (AccessibilityBridge.clickSmart(label)) {
                     SkillResult.Success("Tapped UI element '$label'.")
                 } else {
                     SkillResult.Failure(NexAgentError.AutomationFailed("UI element '$label' not found"), "No clickable element matched '$label'.")
@@ -494,7 +494,8 @@ class SkillRegistry {
                 agentOwner = AgentRole.PHONE_AGENT,
                 inputSchema = listOf(
                     SkillParamSpec("text", SkillParamType.STRING, true, "Text to enter"),
-                    SkillParamSpec("field_hint", SkillParamType.STRING, false, "Optional field hint or label")
+                    SkillParamSpec("field_hint", SkillParamType.STRING, false, "Optional field hint or label"),
+                    SkillParamSpec("submit", SkillParamType.BOOLEAN, false, "true = press search/enter after typing")
                 ),
                 outputSchema = "{typed: boolean}",
                 requiredPermissions = listOf("ACCESSIBILITY"),
@@ -505,8 +506,53 @@ class SkillRegistry {
                 }
                 val text = args["text"] as String
                 val hint = args["field_hint"] as? String
-                val (ok, msg) = AccessibilityBridge.typeTextSafely(text, hint)
+                val submit = when (val raw = args["submit"]) {
+                    is Boolean -> raw
+                    is String -> raw.equals("true", true)
+                    else -> false
+                }
+                val (ok, msg) = AccessibilityBridge.typeSmart(text, hint, submit)
                 if (ok) SkillResult.Success(msg) else SkillResult.Failure(NexAgentError.AutomationFailed(msg), msg)
+            }
+        )
+
+        register(
+            AgentSkill(
+                id = "click_element",
+                name = "Tap Screen Element",
+                description = "Taps an item from the numbered screen list by its [index]. Best for unlabeled icons or when several items share the same label.",
+                agentOwner = AgentRole.PHONE_AGENT,
+                inputSchema = listOf(SkillParamSpec("index", SkillParamType.INT, true, "Index shown in the screen list")),
+                outputSchema = "{tapped: boolean}",
+                requiredPermissions = listOf("ACCESSIBILITY"),
+                safetyLevel = SafetyLevel.SAFE
+            ) { args, _ ->
+                if (!AccessibilityBridge.isConnected.value) {
+                    return@AgentSkill SkillResult.Failure(NexAgentError.AccessibilityDisabled, NexAgentError.AccessibilityDisabled.detail)
+                }
+                val idx = (args["index"] as? Number)?.toInt() ?: (args["index"] as? String)?.trim()?.toIntOrNull()
+                    ?: return@AgentSkill SkillResult.Failure(NexAgentError.AutomationFailed("index is required"), "index is required")
+                if (AccessibilityBridge.tapElement(idx)) SkillResult.Success("Tapped item [$idx].")
+                else SkillResult.Failure(NexAgentError.AutomationFailed("Item [$idx] is not on the last screen list"), "Item [$idx] not found.")
+            }
+        )
+
+        register(
+            AgentSkill(
+                id = "press_enter",
+                name = "Press Enter / Search",
+                description = "Presses the keyboard enter/search action on the focused field (or taps a Search/Go button).",
+                agentOwner = AgentRole.PHONE_AGENT,
+                inputSchema = emptyList(),
+                outputSchema = "{pressed: boolean}",
+                requiredPermissions = listOf("ACCESSIBILITY"),
+                safetyLevel = SafetyLevel.SAFE
+            ) { _, _ ->
+                if (!AccessibilityBridge.isConnected.value) {
+                    return@AgentSkill SkillResult.Failure(NexAgentError.AccessibilityDisabled, NexAgentError.AccessibilityDisabled.detail)
+                }
+                if (AccessibilityBridge.pressEnter()) SkillResult.Success("Pressed enter/search.")
+                else SkillResult.Failure(NexAgentError.AutomationFailed("No enter/search action available"), "Could not press enter.")
             }
         )
 

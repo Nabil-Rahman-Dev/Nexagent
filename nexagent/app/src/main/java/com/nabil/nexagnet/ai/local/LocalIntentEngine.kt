@@ -55,7 +55,12 @@ class LocalIntentEngine {
 
         val wordCount = clean.split(Regex("\\s+")).size
         // Long, conversational sentences belong to the cloud brain; the local parser only handles crisp commands.
-        return if (parsed.steps.isNotEmpty() && !hasAnalyticalIntent && wordCount <= 14) {
+        // Anything that chains actions (e.g. "open YouTube and search X") or opens an app with extra words
+        // needs the agent loop with screen feedback, so it goes to the cloud brain when one is available.
+        val single = parsed.steps.size == 1
+        val openAppWithExtras = single && parsed.steps[0].skillId == "open_app" &&
+            ((parsed.steps[0].args["app_name"] as? String).orEmpty().trim().split(Regex("\\s+")).size > 2)
+        return if (single && !openAppWithExtras && !hasAnalyticalIntent && wordCount <= 14) {
             CommandComplexity.SIMPLE_LOCAL
         } else {
             CommandComplexity.COMPLEX_CLOUD

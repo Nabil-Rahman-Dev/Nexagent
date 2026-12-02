@@ -295,7 +295,6 @@ fun GeneralSettingsScreen(
     ) {
         item { BackgroundAgentCard(viewModel) }
 
-        item { BrainAndAutoReplyCard(viewModel) }
 
         item {
             NexCard {

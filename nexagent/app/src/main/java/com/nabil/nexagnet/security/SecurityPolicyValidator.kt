@@ -35,6 +35,12 @@ object SecurityPolicyValidator {
         "password", "passcode", "secret key", "private key", "seed phrase", "mnemonic"
     )
 
+    /** Visible button labels that commit something irreversible: tapping them always asks the user first. */
+    private val sensitiveClickLabels = Regex(
+        """\b(send|pay|buy|purchase|order|place order|checkout|confirm payment|transfer|delete|remove account|post|publish|tweet|submit payment)\b|পাঠান|পেমেন্ট|কিনুন|অর্ডার|ডিলিট""",
+        RegexOption.IGNORE_CASE
+    )
+
     private val apiKeyRegex = Regex("""AIza[0-9A-Za-z\-_]{20,}""")
     private val otpRegex = Regex("""\b\d{4,8}\b""")
 
@@ -103,8 +109,17 @@ object SecurityPolicyValidator {
         }
 
         // 4. Enforce explicit confirmation on SENSITIVE skills or sensitive intents
+        val clickLabel = when (skillId) {
+            "click_by_text" -> (arguments["label"] as? String).orEmpty()
+            "click_element" -> {
+                val i = (arguments["index"] as? Number)?.toInt() ?: (arguments["index"] as? String)?.toIntOrNull()
+                if (i != null) com.nabil.nexagnet.automation.AccessibilityBridge.labelAt(i) else ""
+            }
+            else -> ""
+        }
         val needsConfirmation = skillSafety == SafetyLevel.SENSITIVE ||
-            sensitiveActionKeywords.any { skillId.contains(it, ignoreCase = true) }
+            sensitiveActionKeywords.any { skillId.contains(it, ignoreCase = true) } ||
+            (clickLabel.isNotEmpty() && sensitiveClickLabels.containsMatchIn(clickLabel))
 
         if (needsConfirmation && !userConfirmed) {
             return SecurityValidationResult(

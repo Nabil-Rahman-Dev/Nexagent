@@ -25,7 +25,9 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import androidx.core.content.ContextCompat
+import com.nabil.nexagnet.ai.cloud.CloudListenResult
 import com.nabil.nexagnet.ai.cloud.CloudVoicePlayer
+import com.nabil.nexagnet.ai.cloud.GeminiSpeechListener
 import com.nabil.nexagnet.ai.cloud.GeminiTtsClient
 import com.nabil.nexagnet.domain.ListeningMode
 import com.nabil.nexagnet.domain.PreferredLanguage
@@ -297,6 +299,9 @@ class VoiceAgentController(
     private val speechScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var speakJob: Job? = null
     private var cloudVoice: CloudVoicePlayer? = null
+    private var cloudListener: GeminiSpeechListener? = null
+    @Volatile private var sttFailStreak = 0
+    @Volatile private var sttBackoffUntil = 0L
     private var apiKeyProvider: (() -> String?)? = null
     @Volatile private var cloudFailStreak = 0
     @Volatile private var cloudBackoffUntil = 0L
@@ -309,19 +314,15 @@ class VoiceAgentController(
     /** Enables the sweet Gemini female voice (needs the BYOK key). Falls back to the on-device voice. */
     fun attachCloudVoice(tts: GeminiTtsClient, apiKey: () -> String?) {
         cloudVoice = CloudVoicePlayer(tts)
+        cloudListener = GeminiSpeechListener()
         apiKeyProvider = apiKey
     }
 
-    /** Pre-generates the short acknowledgements ("Yes?", "Okay.") so the agent answers a wake-up instantly. */
-    fun prefetchCommonPhrases() {
-        val cv = cloudVoice ?: return
-        val key = apiKeyProvider?.invoke()
-        if (key.isNullOrBlank()) return
-        speechScope.launch {
-            runCatching {
-                cv.prefetch(key, listOf("Yes?", "Okay.", "জি, বলুন?", "ঠিক আছে।"))
-            }
-        }
+    /** Pre-downloads short spoken phrases so they play with no network delay. */
+    fun prefetchPhrases(vararg phrases: String) {
+        val player = cloudVoice ?: return
+        val key = apiKeyProvider?.invoke() ?: return
+        speechScope.launch { phrases.forEach { runCatching { player.prefetch(key, it) } } }
     }
 
     private val speechWaiters = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Unit>>()
@@ -337,9 +338,6 @@ class VoiceAgentController(
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
-
-    @Volatile private var lastRmsPublishMs = 0L
-    @Volatile private var lastRmsLevel = -1f
 
     private val _micLevel = MutableStateFlow(0f)
     val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
@@ -419,6 +417,30 @@ class VoiceAgentController(
         preferOffline: Boolean = false,
         timeoutMs: Long = 12_000L
     ): ListenOutcome {
+        // Conversation turns: record + Gemini transcription (accurate for Bangla/English). The phone's own
+        // recognizer stays as the fallback and is still used for the always-on wake word.
+        if (!preferOffline) {
+            val listener = cloudListener
+            val key = apiKeyProvider?.invoke()
+            if (listener != null && !key.isNullOrBlank() && System.currentTimeMillis() >= sttBackoffUntil) {
+                kotlinx.coroutines.delay(200L) // let the speaker tail fade so we do not hear ourselves
+                val result = withTimeoutOrNull(timeoutMs + 30_000L) { listener.listen(key, timeoutMs, biasingPhrases) }
+                when (result) {
+                    is CloudListenResult.Heard -> {
+                        sttFailStreak = 0
+                        return ListenOutcome(result.text, null, false, listOf(result.text))
+                    }
+                    CloudListenResult.NoSpeech -> {
+                        sttFailStreak = 0
+                        return ListenOutcome(null, "no speech", false)
+                    }
+                    else -> {
+                        sttFailStreak++
+                        if (sttFailStreak >= 2) sttBackoffUntil = System.currentTimeMillis() + 60_000L
+                    }
+                }
+            }
+        }
         return withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine<ListenOutcome> { cont ->
                 var done = false
@@ -477,7 +499,7 @@ class VoiceAgentController(
         mainHandler.post {
             runCatching {
                 speechRecognizer?.destroy()
-                val useOnDevice = preferOffline && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                val useOnDevice = preferOffline && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                     SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
                 val recognizer = if (useOnDevice) {
                     SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
@@ -494,16 +516,9 @@ class VoiceAgentController(
 
                     override fun onBeginningOfSpeech() {}
                     override fun onRmsChanged(rmsdB: Float) {
-                        // Publish at most ~8 times a second in coarse steps; per-frame updates made the UI lag.
-                        val raw = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                        val level = Math.round(raw * 5f) / 5f
-                        val nowMs = System.currentTimeMillis()
-                        if (level != lastRmsLevel && nowMs - lastRmsPublishMs >= 120L) {
-                            lastRmsLevel = level
-                            lastRmsPublishMs = nowMs
-                            _micLevel.value = level
-                            wakeWordEngine.updateLoopTelemetry(listening = true, level = level)
-                        }
+                        val level = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                        _micLevel.value = level
+                        wakeWordEngine.updateLoopTelemetry(listening = true, level = level)
                     }
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {
@@ -559,13 +574,13 @@ class VoiceAgentController(
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                     // Shorter silence windows = the command is sent to the AI ~0.5s sooner.
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, if (preferOffline) 800L else 1000L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, if (preferOffline) 600L else 700L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, if (preferOffline) 800L else 1800L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, if (preferOffline) 600L else 1500L)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 400L)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
                     if (preferOffline) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                     putExtra(
-                        "android.speech.extra.ADDITIONAL_LANGUAGES",
+                        RecognizerIntent.EXTRA_ADDITIONAL_LANGUAGES,
                         arrayOf(if (localeTag.startsWith("bn")) "en-US" else "bn-BD")
                     )
                     val bias = biasingPhrases.filter { it.isNotBlank() }

@@ -19,6 +19,7 @@ import com.nabil.nexagnet.ai.cloud.GeminiCloudClient
 import com.nabil.nexagnet.data.MemoryRepository
 import com.nabil.nexagnet.data.UserPreferencesRepository
 import com.nabil.nexagnet.domain.AutoReplyMode
+import com.nabil.nexagnet.domain.PreferredLanguage
 import com.nabil.nexagnet.security.ApiKeyVault
 import com.nabil.nexagnet.security.EmergencyStopController
 import kotlinx.coroutines.CoroutineScope
@@ -105,6 +106,7 @@ class AutoReplyEngine(
         if (sbn.packageName == context.packageName) return
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         if (n.flags and Notification.FLAG_ONGOING_EVENT != 0) return
+        if (onMissedCall(sbn, n)) return
         val isChat = n.category == Notification.CATEGORY_MESSAGE || sbn.packageName in chatPackages
         if (!isChat) return
 
@@ -144,6 +146,100 @@ class AutoReplyEngine(
         scope.launch { handle(IncomingChat(sbn.key, sbn.postTime, parsed.sender, parsed.text, target)) }
     }
 
+    // ---------------------------------------------------------------- missed calls
+
+    private val dialerPackages = setOf(
+        "com.google.android.dialer", "com.android.dialer", "com.samsung.android.dialer",
+        "com.android.server.telecom", "com.android.phone", "com.miui.voip", "com.oneplus.dialer"
+    )
+    private val missedCallReplied = ConcurrentHashMap<String, Long>()
+
+    /** Returns true when the notification was a missed call (handled or deliberately skipped). */
+    private fun onMissedCall(sbn: StatusBarNotification, n: Notification): Boolean {
+        val extras = n.extras
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val joined = "$title $text".lowercase()
+        val missedWords = listOf("missed", "মিসড", "মিস কল", "মিস্ড")
+        val isMissed = n.category == "missed_call" ||
+            (sbn.packageName in dialerPackages && missedWords.any { joined.contains(it) })
+        if (!isMissed) return false
+
+        val caller = listOf(title, text).firstOrNull { part ->
+            part.isNotBlank() && missedWords.none { part.lowercase().contains(it) }
+        }.orEmpty()
+        val key = sbn.key
+        synchronized(seen) {
+            if (seen.containsKey("missed|$key|${sbn.postTime}")) return true
+            seen["missed|$key|${sbn.postTime}"] = true
+        }
+        scope.launch { handleMissedCall(caller) }
+        return true
+    }
+
+    private suspend fun handleMissedCall(caller: String) {
+        val prefs = prefsRepo.settingsFlow.first()
+        if (prefs.autoReplyMode != AutoReplyMode.AUTO || emergency.emergencyHalted.value || prefs.localOnlyMode) return
+        if (caller.isBlank()) return
+
+        // Only people saved in Contacts get a text; unknown numbers could be spam or scams.
+        val contact = if (PhoneActions.looksLikeNumber(caller)) null else PhoneActions.findContact(context, caller)
+        if (contact == null) {
+            audit("SKIPPED", "Missed call from '$caller' not answered (not a saved contact or no Contacts permission).")
+            return
+        }
+        val (name, number) = contact
+        val now = System.currentTimeMillis()
+        val last = missedCallReplied[number] ?: 0L
+        if (now - last < 30 * 60_000L) return
+        if (!PhoneActions.has(context, android.Manifest.permission.SEND_SMS)) {
+            audit("SKIPPED", "Missed call from '$name': SMS permission is not granted.")
+            return
+        }
+
+        val owner = prefs.ownerName.ifBlank { "the owner" }
+        val bengali = prefs.preferredLanguage == PreferredLanguage.BENGALI
+        var smsText = if (bengali) {
+            "আমি এখন ফোন ধরতে পারিনি। একটু পরেই আপনাকে কল করছি।"
+        } else {
+            "Sorry I missed your call. I will call you back shortly."
+        }
+        val apiKey = vault.readApiKey()
+        if (apiKey != null) {
+            val system = "Write a one-sentence SMS (max 20 words) on behalf of $owner to $name, who just called and was missed. " +
+                "Say sorry for missing the call and that $owner will call back soon. " +
+                (if (bengali) "Write in Bengali script. " else "Write in the same language $owner usually uses. ") +
+                "Output only the SMS text."
+            gemini.generateReply(apiKey, prefs.selectedModelId, system, emptyList(), "Missed call from $name")
+                .getOrNull()?.trim()?.trim('"')?.takeIf { it.isNotBlank() && it.length < 200 }
+                ?.let { smsText = it }
+        }
+        if (prefs.autoReplyDisclose) smsText += "\n— ${prefs.assistantName} (AI assistant)"
+
+        val (ok, _) = PhoneActions.sendSms(context, number, smsText)
+        if (ok) {
+            missedCallReplied[number] = now
+            audit("AUTO_REPLY", "Texted '$name' after a missed call.")
+            AgentActivityBus.publishReply("Texted $name after a missed call")
+            announce(
+                prefs,
+                if (bengali) "$name কল করেছিল, মিস হয়েছে। আমি এসএমএস পাঠিয়ে দিয়েছি।"
+                else "$name called and you missed it. I sent a text saying you will call back."
+            )
+        } else {
+            audit("FAILED", "Could not text '$name' after a missed call.")
+        }
+    }
+
+    /** Speaks a short notice if the voice assistant is running and idle. */
+    private fun announce(prefs: com.nabil.nexagnet.data.NexAgentSettings, text: String) {
+        if (!prefs.voiceFeedbackEnabled || !VoiceServiceState.isRunning.value) return
+        if (AgentActivityBus.state.value != AgentActivityState.IDLE) return
+        runCatching {
+            (context.applicationContext as? NexAgentApp)?.container?.voiceAgentController?.speak(text, prefs.preferredLanguage)
+        }
+    }
+
     private data class ParsedMessage(val sender: String, val text: String, val isSelf: Boolean, val isGroup: Boolean)
 
     private fun extractLatestMessage(n: Notification): ParsedMessage? {
@@ -174,7 +270,10 @@ class AutoReplyEngine(
     private suspend fun handle(msg: IncomingChat) {
         val prefs = prefsRepo.settingsFlow.first()
         if (prefs.autoReplyMode == AutoReplyMode.OFF || emergency.emergencyHalted.value) return
-        if (prefs.localOnlyMode) return
+        if (prefs.localOnlyMode) {
+            audit("SKIPPED", "Local-Only mode is on, so '${msg.sender}' was not answered.")
+            return
+        }
 
         if (looksSensitive(msg.text)) {
             audit("SKIPPED", "Sensitive-looking message from '${msg.sender}' was not answered.")
@@ -192,7 +291,10 @@ class AutoReplyEngine(
             if (times.size >= MAX_REPLIES_PER_HOUR) return
         }
 
-        val apiKey = vault.readApiKey() ?: return
+        val apiKey = vault.readApiKey() ?: run {
+            audit("SKIPPED", "No Gemini key saved, so '${msg.sender}' was not answered.")
+            return
+        }
         val owner = prefs.ownerName.ifBlank { "the owner" }
         val thread = memory.readContactThread(threadKey)
         val history = thread.mapNotNull { line ->
@@ -251,6 +353,13 @@ class AutoReplyEngine(
             memory.appendContactThread(threadKey, "me: ${reply.substringBefore("\n— ")}")
             audit("AUTO_REPLY", "Replied to '${target.sender}' in ${target.appName}.")
             AgentActivityBus.publishReply("Replied to ${target.sender}: ${reply.substringBefore("\n— ").take(120)}")
+            val prefs = prefsRepo.settingsFlow.first()
+            val bn = prefs.preferredLanguage == PreferredLanguage.BENGALI || incoming.any { it in '\u0980'..'\u09FF' }
+            announce(
+                prefs,
+                if (bn) "${target.sender} মেসেজ করেছে: ${incoming.take(80)}। আমি উত্তর দিয়েছি: ${reply.substringBefore("\n— ").take(120)}"
+                else "${target.sender} messaged: ${incoming.take(80)}. I replied: ${reply.substringBefore("\n— ").take(120)}"
+            )
         } else {
             audit("FAILED", "Could not send reply to '${target.sender}' (notification expired).")
         }

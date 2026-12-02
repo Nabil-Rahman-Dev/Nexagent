@@ -139,6 +139,7 @@ fun BrainAndAutoReplyCard(viewModel: NexAgentViewModel) {
         Text(
             "Answers incoming WhatsApp / Messenger / Telegram / SMS chats from the notification. " +
                 "Direct chats only; OTP and money messages are never answered; max 6 replies per contact per hour. " +
+                "In Auto mode it also texts saved contacts who called and were missed, and tells you by voice what it did. " +
                 "Message text is sent to Gemini (free-tier data may be used by Google to improve its products).",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary

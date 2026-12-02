@@ -87,4 +87,27 @@ class HybridAiRouterAndLocalEngineTest {
         assertEquals("open_app", parsed.steps[0].skillId)
         assertEquals("YouTube", parsed.steps[0].args["app_name"])
     }
+
+    @Test
+    fun `parses everyday phone commands`() {
+        assertEquals("make_call", localEngine.parseLocalPlan("call abbu").steps[0].skillId)
+        assertEquals("make_call", localEngine.parseLocalPlan("আব্বুকে কল করো").steps[0].skillId)
+
+        val alarm = localEngine.parseLocalPlan("set alarm for 7:30 pm").steps[0]
+        assertEquals("set_alarm", alarm.skillId)
+        assertEquals(19, alarm.args["hour"])
+        assertEquals(30, alarm.args["minute"])
+
+        val sms = localEngine.parseLocalPlan("send message to abbu saying I will be late").steps[0]
+        assertEquals("send_sms", sms.skillId)
+        assertEquals("I will be late", sms.args["message"])
+    }
+
+    @Test
+    fun `chained commands use the cloud agent loop`() {
+        assertEquals(
+            CommandComplexity.COMPLEX_CLOUD,
+            localEngine.classifyComplexity("Open YouTube and search lofi music")
+        )
+    }
 }

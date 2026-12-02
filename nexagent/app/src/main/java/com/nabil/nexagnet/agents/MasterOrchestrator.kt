@@ -52,7 +52,14 @@ data class ActiveTaskSnapshot(
     val isPaused: Boolean = false
 )
 
-private const val MAX_AGENT_ROUNDS = 4
+private const val MAX_AGENT_ROUNDS = 25
+
+/** Skills that change what is on screen: after them we wait for the UI to settle before looking again. */
+private val UI_CHANGING_SKILLS = setOf(
+    "open_app", "click_by_text", "click_element", "tap_screen", "swipe_screen", "scroll_screen", "type_text", "press_enter",
+    "navigate_home", "navigate_back", "play_on_youtube", "open_url", "web_search", "open_settings_page",
+    "system_action", "navigate_to", "open_wifi_settings", "open_bluetooth_settings"
+)
 private const val CONFIRMATION_TIMEOUT_MS = 60_000L
 
 /**
@@ -206,7 +213,7 @@ class MasterOrchestrator(
         if (isVoice) setAgentState(AgentRole.VOICE_AGENT, AgentRuntimeState.ACTIVE, "Processed voice transcript")
 
         val screenSnapshot = if (AccessibilityBridge.isConnected.value) {
-            AccessibilityBridge.captureCurrentScreen()?.summarizeForAgent(15)
+            AccessibilityBridge.captureCurrentScreen()?.summarizeForAgent(60)
         } else null
 
         val screenshotB64 = if (includeScreenVision && prefs.allowCloudScreenAnalysis) {
@@ -241,6 +248,8 @@ class MasterOrchestrator(
         var overallSuccess = true
         val allOutputs = mutableListOf<String>()
         var routeError: NexAgentError? = null
+        var nextScreen: String? = null
+        var consecutiveFailures = 0
 
         while (true) {
             val outcome = router.routeCommand(
@@ -251,7 +260,7 @@ class MasterOrchestrator(
                 localOnlyMode = prefs.localOnlyMode,
                 skillCatalog = skillCatalog,
                 memorySummary = memorySummary,
-                screenContext = if (round == 0) screenSnapshot else AccessibilityBridge.captureCurrentScreen()?.summarizeForAgent(15),
+                screenContext = if (round == 0) screenSnapshot else nextScreen,
                 screenshotBase64 = if (round == 0) screenshotB64 else null,
                 history = history + loopTurns,
                 brainPrompt = brainPrompt,
@@ -297,19 +306,38 @@ class MasterOrchestrator(
                 allowCloudScreen = prefs.allowCloudScreenAnalysis
             )
             allOutputs.addAll(stepsOutcome.outputs)
-            if (!stepsOutcome.success) overallSuccess = false
+            // A failed step is not the end: the agent looks at the screen again and tries another way.
+            overallSuccess = stepsOutcome.success
             if (stepsOutcome.cancelled) return "Cancelled."
+            if (stepsOutcome.permissionBlocked) {
+                overallSuccess = false
+                finalReply = if (lang == "bn") {
+                    "অ্যাপের ভেতরে কাজ করতে NexAgent-এর Accessibility চালু করতে হবে। সেটিংস খুলে দিচ্ছি।"
+                } else {
+                    "I need the Accessibility permission to work inside apps. Opening the settings for you."
+                }
+                runCatching { appContext.startActivity(permissionManager.accessibilitySettingsIntent()) }
+                break
+            }
+            consecutiveFailures = if (stepsOutcome.success) 0 else consecutiveFailures + 1
+            if (stepsOutcome.outputs.any { it.contains("Denied by user") }) break
 
-            val canLoop = plan.continueLoop && stepsOutcome.success &&
-                outcome.routeMode == RouteMode.CLOUD_GEMINI && round < MAX_AGENT_ROUNDS - 1
+            val isCloud = outcome.routeMode == RouteMode.CLOUD_GEMINI
+            val wantsMore = plan.continueLoop || !stepsOutcome.success
+            val canLoop = isCloud && wantsMore && consecutiveFailures < 3 && round < MAX_AGENT_ROUNDS - 1
             if (!canLoop) break
 
+            // Re-read the screen once it has settled so the next plan sees the real current state.
+            nextScreen = AccessibilityBridge.captureCurrentScreen()?.summarizeForAgent(60)
+                ?: "Screen not readable (is the Accessibility service enabled?)"
             loopTurns.add(ChatTurn("user", currentInput))
             loopTurns.add(ChatTurn("model", "Plan: ${plan.steps.joinToString("; ") { it.title }}"))
             currentInput = "OBSERVATION from the steps you just ran:\n${stepsOutcome.observation}\n" +
-                "Continue the original task ($command) or give the final answer."
+                "The new screen is in Active Screen Context.\n" +
+                "Original task: $command\n" +
+                "Do the next step toward the goal. If the task is fully done, set continue=false and give a short final reply."
             round++
-            setAgentState(AgentRole.TASK_AGENT, AgentRuntimeState.ACTIVE, "Re-planning (round ${round + 1})")
+            setAgentState(AgentRole.TASK_AGENT, AgentRuntimeState.ACTIVE, "Working on it (step ${round + 1})")
         }
 
         val finalState = if (overallSuccess) TaskExecutionState.COMPLETED else TaskExecutionState.FAILED
@@ -367,8 +395,22 @@ class MasterOrchestrator(
         val success: Boolean,
         val cancelled: Boolean,
         val outputs: List<String>,
-        val observation: String
+        val observation: String,
+        val permissionBlocked: Boolean = false
     )
+
+    /** Waits until the foreground screen stops changing (or a short timeout) so the next read is reliable. */
+    private suspend fun settleUi(initialDelayMs: Long) {
+        kotlinx.coroutines.delay(initialDelayMs)
+        if (!AccessibilityBridge.isConnected.value) return
+        var last = AccessibilityBridge.captureCurrentScreen()?.fingerprint()
+        repeat(10) {
+            kotlinx.coroutines.delay(150L)
+            val now = AccessibilityBridge.captureCurrentScreen()?.fingerprint()
+            if (now != null && now == last) return
+            last = now
+        }
+    }
 
     private suspend fun runSteps(
         taskId: String,
@@ -381,6 +423,7 @@ class MasterOrchestrator(
         allowCloudScreen: Boolean
     ): StepsOutcome {
         var overallSuccess = true
+        var permissionBlocked = false
         val stepOutputs = mutableListOf<String>()
         val observation = StringBuilder()
 
@@ -455,6 +498,7 @@ class MasterOrchestrator(
                     steps[gi] = steps[gi].copy(state = TaskExecutionState.CANCELLED, outputMessage = "Denied by user.")
                     overallSuccess = false
                     stepOutputs.add("Step ${i + 1} (${call.title}): Denied by user.")
+                    observation.appendLine("${call.skillId}: DENIED by the user - do not retry; tell the user it was not done.")
                     break
                 }
 
@@ -498,6 +542,15 @@ class MasterOrchestrator(
                     stepOutputs.add("✓ ${call.title}: ${result.summary}")
                     observation.appendLine("${call.skillId}: OK - ${result.summary}")
                     result.data.forEach { (k, v) -> observation.appendLine("  $k: ${v.take(1800)}") }
+                    if (call.skillId in UI_CHANGING_SKILLS) {
+                        settleUi(
+                            when (call.skillId) {
+                                "open_app" -> 1000L
+                                "type_text" -> 150L
+                                else -> 250L
+                            }
+                        )
+                    }
                 }
                 is SkillResult.Failure -> {
                     val isPerm = result.error is NexAgentError.AccessibilityDisabled ||
@@ -509,13 +562,14 @@ class MasterOrchestrator(
                         outputMessage = "${result.message} (${result.error.solution})"
                     )
                     overallSuccess = false
+                    if (result.error is NexAgentError.AccessibilityDisabled) permissionBlocked = true
                     stepOutputs.add("✗ ${call.title}: ${result.message}\nFix: ${result.error.solution}")
                     observation.appendLine("${call.skillId}: FAILED - ${result.message}")
                     break
                 }
             }
         }
-        return StepsOutcome(overallSuccess, false, stepOutputs, observation.toString())
+        return StepsOutcome(overallSuccess, false, stepOutputs, observation.toString(), permissionBlocked)
     }
 
     fun respondToPendingConfirmation(approved: Boolean) {

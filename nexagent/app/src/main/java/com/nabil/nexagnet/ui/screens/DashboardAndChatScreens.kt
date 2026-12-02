@@ -1,8 +1,5 @@
 package com.nabil.nexagnet.ui.screens
 
-import androidx.compose.ui.graphics.graphicsLayer
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -69,6 +66,7 @@ import androidx.compose.ui.draw.clip
 import com.nabil.nexagnet.ui.components.glass
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -112,22 +110,12 @@ fun HomeDashboardScreen(
     val isRecording by viewModel.isRecordingSpeech.collectAsStateWithLifecycle()
     val partial by viewModel.partialTranscript.collectAsStateWithLifecycle()
     val voiceError by viewModel.voiceError.collectAsStateWithLifecycle()
+    val wakeTelemetry = viewModel.wakeWordTelemetry.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) { viewModel.refreshSystemStatus() }
 
-    // Orb scale is driven by the mic level but read only in the layer phase, so the screen does not recompose.
-    val orb = androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(1f) }
-    androidx.compose.runtime.LaunchedEffect(isRecording) {
-        if (isRecording) {
-            orb.animateTo(1.10f)
-        } else {
-            viewModel.wakeWordTelemetry
-                .map { it.currentAudioLevel }
-                .distinctUntilChanged()
-                .collect { orb.animateTo(1.0f + it * 0.10f) }
-        }
-    }
     val micGranted = perms.microphone == PermissionState.GRANTED
+    val accessGranted = perms.accessibility == PermissionState.GRANTED
     val cloudReady = hasKey && !settings.localOnlyMode
 
     LazyColumn(
@@ -163,7 +151,12 @@ fun HomeDashboardScreen(
             Box(
                 modifier = Modifier
                     .size(190.dp)
-                    .graphicsLayer { scaleX = orb.value; scaleY = orb.value }
+                    .graphicsLayer {
+                        // Read here (draw phase) so audio-level updates never recompose the whole screen.
+                        val s = if (isRecording) 1.10f else 1.0f + (wakeTelemetry.value.currentAudioLevel * 0.10f)
+                        scaleX = s
+                        scaleY = s
+                    }
                     .clip(CircleShape)
                     .clickable(enabled = !emergencyHalted) {
                         if (isRecording) viewModel.stopTapToTalk() else viewModel.startTapToTalk()
@@ -187,17 +180,18 @@ fun HomeDashboardScreen(
         }
 
         // Only show a status/setup card when something needs attention
-        val needsAttention = emergencyHalted || !micGranted || !cloudReady
+        val needsAttention = emergencyHalted || !micGranted || !accessGranted || !cloudReady
         if (needsAttention) {
             item {
                 NexCard(accentBorder = emergencyHalted, onClick = {
                     if (emergencyHalted) viewModel.resetEmergencyStop()
-                    else onNavigate(if (!micGranted) NexRoute.PERMISSIONS else NexRoute.GEMINI_CONFIG)
+                    else onNavigate(if (!micGranted || !accessGranted) NexRoute.PERMISSIONS else NexRoute.GEMINI_CONFIG)
                 }) {
                     Text(
                         text = when {
                             emergencyHalted -> "Stopped"
                             !micGranted -> "Microphone permission needed"
+                            !accessGranted -> "Turn on Accessibility"
                             settings.localOnlyMode -> "Running offline"
                             else -> "Add your Gemini key for smarter answers"
                         },
@@ -210,6 +204,7 @@ fun HomeDashboardScreen(
                         text = when {
                             emergencyHalted -> "Tap to resume the assistant."
                             !micGranted -> "Tap to grant access."
+                            !accessGranted -> "Needed to tap, type and scroll inside apps. Tap to enable."
                             settings.localOnlyMode -> "Basic commands only. Tap to change."
                             else -> "Tap to set it up."
                         },
