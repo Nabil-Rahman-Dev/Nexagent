@@ -266,7 +266,7 @@ fun NexAgentRootNavigation(viewModel: NexAgentViewModel) {
                         composable(NexRoute.SECURITY) { SecurityCenterScreen(viewModel) }
                         composable(NexRoute.MEMORY) { MemoryManagerScreen(viewModel) }
                         composable(NexRoute.SETTINGS) {
-                            SettingsHubScreen(onNavigate = { route -> navController.navigate(route) })
+                            SettingsHubScreen(viewModel = viewModel, onNavigate = { route -> navController.navigate(route) })
                         }
                         composable(NexRoute.GENERAL) {
                             GeneralSettingsScreen(

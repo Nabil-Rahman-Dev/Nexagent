@@ -30,7 +30,7 @@ data class NexAgentSettings(
     val allowCloudScreenAnalysis: Boolean = false,
     val localOnlyMode: Boolean = false,
     val voiceFeedbackEnabled: Boolean = true,
-    val requireConfirmationForSensitive: Boolean = true,
+    val requireConfirmationForSensitive: Boolean = false,
     val shizukuIntegrationEnabled: Boolean = false,
     val lastConnectionVerifiedAt: Long = 0L,
     /** After setup, launching the app starts the background agent + floating bubble and closes the UI. */
@@ -39,6 +39,10 @@ data class NexAgentSettings(
     val autoReplyMode: AutoReplyMode = AutoReplyMode.OFF,
     val autoReplyDisclose: Boolean = true,
     val followUpListening: Boolean = true,
+    /** Always listening: no wake word needed, the conversation stays open until you say stop. */
+    val handsFree: Boolean = true,
+    /** Gemini voice used for every spoken reply (all are female voices). */
+    val voiceName: String = "Sulafat",
     val assistantName: String = "NexAgent",
     val ownerName: String = "",
     val brainPersona: String = ""
@@ -65,6 +69,8 @@ class UserPreferencesRepository(private val context: Context) {
         val AUTO_REPLY_MODE = stringPreferencesKey("auto_reply_mode")
         val AUTO_REPLY_DISCLOSE = booleanPreferencesKey("auto_reply_disclose")
         val FOLLOW_UP = booleanPreferencesKey("follow_up_listening")
+        val HANDS_FREE = booleanPreferencesKey("hands_free_listening")
+        val VOICE_NAME = stringPreferencesKey("voice_name")
         val ASSISTANT_NAME = stringPreferencesKey("assistant_name")
         val OWNER_NAME = stringPreferencesKey("owner_name")
         val BRAIN_PERSONA = stringPreferencesKey("brain_persona")
@@ -86,7 +92,7 @@ class UserPreferencesRepository(private val context: Context) {
             allowCloudScreenAnalysis = prefs[Keys.ALLOW_CLOUD_SCREEN] ?: false,
             localOnlyMode = prefs[Keys.LOCAL_ONLY_MODE] ?: false,
             voiceFeedbackEnabled = prefs[Keys.VOICE_FEEDBACK] ?: true,
-            requireConfirmationForSensitive = prefs[Keys.REQUIRE_CONFIRMATION] ?: true,
+            requireConfirmationForSensitive = prefs[Keys.REQUIRE_CONFIRMATION] ?: false,
             shizukuIntegrationEnabled = prefs[Keys.SHIZUKU_ENABLED] ?: false,
             lastConnectionVerifiedAt = prefs[Keys.LAST_CONNECTION_VERIFIED_AT]?.toLongOrNull() ?: 0L,
             autoCloseOnLaunch = prefs[Keys.AUTO_CLOSE] ?: true,
@@ -96,6 +102,8 @@ class UserPreferencesRepository(private val context: Context) {
             }.getOrDefault(AutoReplyMode.OFF),
             autoReplyDisclose = prefs[Keys.AUTO_REPLY_DISCLOSE] ?: true,
             followUpListening = prefs[Keys.FOLLOW_UP] ?: true,
+            handsFree = prefs[Keys.HANDS_FREE] ?: true,
+            voiceName = prefs[Keys.VOICE_NAME] ?: "Sulafat",
             assistantName = prefs[Keys.ASSISTANT_NAME] ?: "NexAgent",
             ownerName = prefs[Keys.OWNER_NAME] ?: "",
             brainPersona = prefs[Keys.BRAIN_PERSONA] ?: ""
@@ -136,6 +144,14 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setVoiceFeedbackEnabled(enabled: Boolean) {
         context.nexAgentDataStore.edit { it[Keys.VOICE_FEEDBACK] = enabled }
+    }
+
+    suspend fun setVoiceName(name: String) {
+        context.nexAgentDataStore.edit { it[Keys.VOICE_NAME] = name }
+    }
+
+    suspend fun setHandsFree(enabled: Boolean) {
+        context.nexAgentDataStore.edit { it[Keys.HANDS_FREE] = enabled }
     }
 
     suspend fun setRequireConfirmationForSensitive(required: Boolean) {

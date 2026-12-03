@@ -17,6 +17,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
 
 /** Raw 16-bit mono PCM returned by Gemini TTS. */
@@ -39,13 +41,19 @@ class GeminiTtsClient {
     /** Models that returned 404 for this key; skipped afterwards. */
     private val deadModels = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
+    /** Last failure in plain words (shown by "Test voice" so problems are visible). */
+    @Volatile var lastError: String = ""
+
     suspend fun synthesize(apiKey: String, text: String, voiceName: String = DEFAULT_VOICE): PcmAudio? =
         withContext(Dispatchers.IO) {
             val key = apiKey.trim()
             if (key.isEmpty() || text.isBlank()) return@withContext null
             for (model in TTS_MODELS) {
                 if (deadModels.containsKey(model)) continue
-                val result = callModel(key, model, text, voiceName)
+                val legacyFirst = model.startsWith("gemini-2.5")
+                var result = callModel(key, model, text, voiceName, legacyFirst)
+                // The request format differs between TTS model generations: if one is rejected, try the other.
+                if (result == CallResult.BAD_REQUEST) result = callModel(key, model, text, voiceName, !legacyFirst)
                 if (result == CallResult.UNAVAILABLE) {
                     deadModels[model] = true
                     continue
@@ -59,11 +67,11 @@ class GeminiTtsClient {
     private sealed class CallResult {
         data object UNAVAILABLE : CallResult()
         data object FAILED : CallResult()
+        data object BAD_REQUEST : CallResult()
         class Audio(val pcm: PcmAudio) : CallResult()
     }
 
-    private fun callModel(apiKey: String, model: String, text: String, voice: String): CallResult {
-        val isLegacy = model.startsWith("gemini-2.5")
+    private fun callModel(apiKey: String, model: String, text: String, voice: String, isLegacy: Boolean): CallResult {
         val styled = if (isLegacy) "Say in a very soft, sweet, warm and gentle female voice: $text" else text
 
         val part = JSONObject().put("text", styled)
@@ -96,7 +104,14 @@ class GeminiTtsClient {
             http.newCall(request).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    return if (resp.code == 404) CallResult.UNAVAILABLE else CallResult.FAILED
+                    val msg = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty() }
+                        .getOrDefault("").take(160)
+                    lastError = "HTTP ${resp.code} from $model: $msg"
+                    return when (resp.code) {
+                        404 -> CallResult.UNAVAILABLE
+                        400 -> CallResult.BAD_REQUEST
+                        else -> CallResult.FAILED
+                    }
                 }
                 val inline = JSONObject(raw)
                     .optJSONArray("candidates")?.optJSONObject(0)
@@ -110,6 +125,7 @@ class GeminiTtsClient {
                 CallResult.Audio(PcmAudio(Base64.decode(b64, Base64.DEFAULT), rate))
             }
         } catch (e: Exception) {
+            lastError = "Network error: ${e.localizedMessage ?: e.javaClass.simpleName}"
             CallResult.FAILED
         }
     }
@@ -147,6 +163,7 @@ class CloudVoicePlayer(private val tts: GeminiTtsClient) {
         scope: CoroutineScope,
         apiKey: String,
         text: String,
+        voice: String = GeminiTtsClient.DEFAULT_VOICE,
         onStart: () -> Unit,
         onEnd: () -> Unit
     ): Boolean {
@@ -156,13 +173,16 @@ class CloudVoicePlayer(private val tts: GeminiTtsClient) {
 
         val jobs: List<Deferred<PcmAudio?>> = chunks.map { chunk ->
             scope.async(Dispatchers.IO) {
-                synchronized(cache) { cache[chunk] } ?: tts.synthesize(apiKey, chunk)?.also {
-                    if (chunk.length <= 40) synchronized(cache) { cache[chunk] = it }
+                val cacheKey = "$voice|$chunk"
+                synchronized(cache) { cache[cacheKey] } ?: tts.synthesize(apiKey, chunk, voice)?.also {
+                    if (chunk.length <= 40) synchronized(cache) { cache[cacheKey] = it }
                 }
             }
         }
 
         var playedAny = false
+        var audioTrack: AudioTrack? = null
+        var totalFrames = 0L
         try {
             for ((index, job) in jobs.withIndex()) {
                 if (stopped) break
@@ -177,21 +197,31 @@ class CloudVoicePlayer(private val tts: GeminiTtsClient) {
                 if (!playedAny) {
                     playedAny = true
                     onStart()
+                    // ONE track for the whole reply: no gaps, clicks or restarts between sentences.
+                    audioTrack = openTrack(pcm.sampleRate)
                 }
-                play(pcm)
+                val data = withFades(pcm.data, pcm.sampleRate, fadeIn = index == 0, fadeOut = index == jobs.lastIndex)
+                audioTrack?.let { writeAll(it, data) }
+                totalFrames += data.size / 2
             }
+            audioTrack?.let { drain(it, totalFrames) }
         } finally {
             jobs.forEach { if (it.isActive) it.cancel() }
+            audioTrack?.let {
+                runCatching { it.stop() }
+                runCatching { it.release() }
+                if (track === it) track = null
+            }
             if (playedAny) onEnd()
         }
         return playedAny || stopped
     }
 
-    private suspend fun play(pcm: PcmAudio) = withContext(Dispatchers.IO) {
+    private fun openTrack(sampleRate: Int): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(
-            pcm.sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
+            sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
-        val audioTrack = AudioTrack.Builder()
+        val t = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ASSISTANT)
@@ -200,46 +230,69 @@ class CloudVoicePlayer(private val tts: GeminiTtsClient) {
             )
             .setAudioFormat(
                 AudioFormat.Builder()
-                    .setSampleRate(pcm.sampleRate)
+                    .setSampleRate(sampleRate)
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(maxOf(minBuf, pcm.data.size.coerceAtMost(256 * 1024)))
+            // about one second of buffer so a slow network chunk never starves playback
+            .setBufferSizeInBytes(maxOf(minBuf * 2, sampleRate * 2))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
-        track = audioTrack
-        try {
-            audioTrack.play()
-            var offset = 0
-            val step = 4096
-            while (offset < pcm.data.size && !stopped && currentCoroutineContext().isActive) {
-                val n = minOf(step, pcm.data.size - offset)
-                val written = audioTrack.write(pcm.data, offset, n)
-                if (written <= 0) break
-                offset += written
-            }
-            // let the tail drain, but stay interruptible
-            if (!stopped) {
-                val totalFrames = pcm.data.size / 2
-                var guard = 0
-                while (!stopped && audioTrack.playbackHeadPosition < totalFrames && guard < 400) {
-                    kotlinx.coroutines.delay(20L)
-                    guard++
-                }
-            }
-        } finally {
-            runCatching { audioTrack.stop() }
-            runCatching { audioTrack.release() }
-            if (track === audioTrack) track = null
+        track = t
+        t.play()
+        return t
+    }
+
+    private suspend fun writeAll(t: AudioTrack, data: ByteArray) = withContext(Dispatchers.IO) {
+        var offset = 0
+        val step = 4096
+        while (offset < data.size && !stopped && currentCoroutineContext().isActive) {
+            val written = t.write(data, offset, minOf(step, data.size - offset))
+            if (written <= 0) break
+            offset += written
         }
     }
 
+    /** Lets the last samples finish playing (still interruptible). */
+    private suspend fun drain(t: AudioTrack, totalFrames: Long) {
+        var guard = 0
+        while (!stopped && t.playbackHeadPosition.toLong() < totalFrames && guard < 600) {
+            kotlinx.coroutines.delay(20L)
+            guard++
+        }
+    }
+
+    /** 10 ms fade-in / 25 ms fade-out remove the pops at the start and end of speech. */
+    private fun withFades(data: ByteArray, sampleRate: Int, fadeIn: Boolean, fadeOut: Boolean): ByteArray {
+        if (!fadeIn && !fadeOut) return data
+        val out = data.copyOf()
+        val bb = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        val samples = out.size / 2
+        val inLen = minOf(samples, sampleRate * 10 / 1000)
+        val outLen = minOf(samples, sampleRate * 25 / 1000)
+        if (fadeIn) {
+            for (i in 0 until inLen) {
+                val v = bb.getShort(i * 2).toInt()
+                bb.putShort(i * 2, (v * (i.toFloat() / inLen)).toInt().toShort())
+            }
+        }
+        if (fadeOut) {
+            for (i in 0 until outLen) {
+                val idx = samples - 1 - i
+                val v = bb.getShort(idx * 2).toInt()
+                bb.putShort(idx * 2, (v * (i.toFloat() / outLen)).toInt().toShort())
+            }
+        }
+        return out
+    }
+
     /** Downloads a short phrase ahead of time so it plays instantly later (e.g. "Yes?"). */
-    suspend fun prefetch(apiKey: String, text: String) {
+    suspend fun prefetch(apiKey: String, text: String, voice: String = GeminiTtsClient.DEFAULT_VOICE) {
         val chunk = splitSentences(text).firstOrNull() ?: return
-        if (synchronized(cache) { cache.containsKey(chunk) }) return
-        tts.synthesize(apiKey, chunk)?.let { pcm -> synchronized(cache) { cache[chunk] = pcm } }
+        val cacheKey = "$voice|$chunk"
+        if (synchronized(cache) { cache.containsKey(cacheKey) }) return
+        tts.synthesize(apiKey, chunk, voice)?.let { pcm -> synchronized(cache) { cache[cacheKey] = pcm } }
     }
 
     fun stop() {
@@ -250,14 +303,17 @@ class CloudVoicePlayer(private val tts: GeminiTtsClient) {
     private fun splitSentences(text: String): List<String> {
         val clean = text.replace(Regex("[*_`#]+"), "").replace(Regex("\\s+"), " ").trim().take(700)
         if (clean.isEmpty()) return emptyList()
-        val parts = clean.split(Regex("(?<=[.!?।])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
-        // Merge tiny fragments so we do not make many tiny network calls (max 4 chunks).
-        val merged = mutableListOf<String>()
-        for (p in parts) {
-            val last = merged.lastOrNull()
-            if (last != null && (last.length < 30 || merged.size >= 4)) merged[merged.lastIndex] = "$last $p"
-            else merged.add(p)
+        val parts = clean.split(Regex("(?<=[.!?\u0964])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size <= 1) return parts
+        // Two pieces at most: a short first sentence so speech starts fast, then everything else as ONE piece,
+        // which sounds continuous (fewer seams) and needs only one more request.
+        var first = parts[0]
+        var i = 1
+        while (first.length < 28 && i < parts.size) {
+            first += " " + parts[i]
+            i++
         }
-        return merged
+        val rest = parts.drop(i).joinToString(" ")
+        return if (rest.isBlank()) listOf(first) else listOf(first, rest)
     }
 }

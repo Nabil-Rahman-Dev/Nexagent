@@ -90,6 +90,9 @@ class NexAgentApp : Application() {
         container.voiceAgentController.attachCloudVoice(container.geminiTtsClient) {
             container.apiKeyVault.readApiKey()
         }
+        appScope.launch {
+            container.preferencesRepository.settingsFlow.collect { container.voiceAgentController.voiceName = it.voiceName }
+        }
         MaintenanceWorker.schedule(this)
         // Open the TLS connection early so the first answer is not slow.
         appScope.launch { container.geminiCloudClient.warmUp() }

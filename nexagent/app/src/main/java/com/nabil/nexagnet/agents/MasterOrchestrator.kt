@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -202,11 +203,16 @@ class MasterOrchestrator(
         val prefs = preferencesRepository.settingsFlow.first()
 
         // Brain context is read BEFORE saving the new message so the history does not contain it twice.
-        val brainPrompt = brain.buildBrainPrompt(prefs)
-        val history = brain.buildHistory()
-        val memorySummary = brain.buildMemorySummary()
-
-        memoryRepository.addMessage(role = "USER", content = command, language = lang)
+        // Independent reads run in parallel; DB writes run alongside the first AI call instead of before it.
+        val (brainPrompt, history, memorySummary) = kotlinx.coroutines.coroutineScope {
+            val a = async { brain.buildBrainPrompt(prefs) }
+            val b = async { brain.buildHistory() }
+            val c = async { brain.buildMemorySummary() }
+            Triple(a.await(), b.await(), c.await())
+        }
+        val persistJob = scope.launch {
+            memoryRepository.addMessage(role = "USER", content = command, language = lang)
+        }
 
         setAgentState(AgentRole.MASTER_CONTROLLER, AgentRuntimeState.ACTIVE, "Interpreting command")
         setAgentState(AgentRole.TASK_AGENT, AgentRuntimeState.ACTIVE, "Creating execution plan")
@@ -229,7 +235,7 @@ class MasterOrchestrator(
             stepsSummary = "Planning...",
             routeMode = RouteMode.LOCAL_ENGINE.name
         )
-        memoryRepository.upsertTask(initialRecord)
+        val persistTaskJob = scope.launch { memoryRepository.upsertTask(initialRecord) }
         updateActiveTask(
             ActiveTaskSnapshot(taskId, command, TaskExecutionState.PLANNING, RouteMode.LOCAL_ENGINE, emptyList(), 0)
         )
@@ -255,7 +261,9 @@ class MasterOrchestrator(
             val outcome = router.routeCommand(
                 command = currentInput,
                 apiKey = apiKey,
-                modelId = prefs.selectedModelId,
+                // Follow-up rounds only decide the next small step, so they use the fastest model.
+                modelId = if (round == 0) prefs.selectedModelId
+                else com.nabil.nexagnet.domain.GeminiModelOption.GEMINI_3_5_FLASH_LITE.modelId,
                 isOnline = online,
                 localOnlyMode = prefs.localOnlyMode,
                 skillCatalog = skillCatalog,
@@ -266,6 +274,10 @@ class MasterOrchestrator(
                 brainPrompt = brainPrompt,
                 forceCloud = round > 0
             )
+            if (round == 0) {
+                persistJob.join()
+                persistTaskJob.join()
+            }
             lastRoute = outcome.routeMode
             routeError = outcome.error
             val plan = outcome.plan
@@ -400,12 +412,25 @@ class MasterOrchestrator(
     )
 
     /** Waits until the foreground screen stops changing (or a short timeout) so the next read is reliable. */
-    private suspend fun settleUi(initialDelayMs: Long) {
-        kotlinx.coroutines.delay(initialDelayMs)
-        if (!AccessibilityBridge.isConnected.value) return
+    private suspend fun settleUi(initialDelayMs: Long, packageBefore: String? = null) {
+        if (!AccessibilityBridge.isConnected.value) {
+            kotlinx.coroutines.delay(initialDelayMs)
+            return
+        }
+        if (packageBefore != null) {
+            // Launching an app: continue the moment it is on screen (usually well under a second).
+            val deadline = System.currentTimeMillis() + 2_500L
+            while (System.currentTimeMillis() < deadline) {
+                val pkg = AccessibilityBridge.captureCurrentScreen()?.packageName
+                if (pkg != null && pkg != packageBefore) break
+                kotlinx.coroutines.delay(80L)
+            }
+        } else {
+            kotlinx.coroutines.delay(initialDelayMs)
+        }
         var last = AccessibilityBridge.captureCurrentScreen()?.fingerprint()
-        repeat(10) {
-            kotlinx.coroutines.delay(150L)
+        repeat(14) {
+            kotlinx.coroutines.delay(100L)
             val now = AccessibilityBridge.captureCurrentScreen()?.fingerprint()
             if (now != null && now == last) return
             last = now
@@ -536,6 +561,9 @@ class MasterOrchestrator(
             steps[gi] = steps[gi].copy(state = TaskExecutionState.RUNNING)
             updateTaskProgress(taskId, command, routeMode, TaskExecutionState.RUNNING, steps, gi)
 
+            val packageBefore = if (call.skillId == "open_app" && AccessibilityBridge.isConnected.value) {
+                AccessibilityBridge.captureCurrentScreen()?.packageName
+            } else null
             when (val result = skillRegistry.executeSkill(call.skillId, call.args, execContext)) {
                 is SkillResult.Success -> {
                     steps[gi] = steps[gi].copy(state = TaskExecutionState.COMPLETED, outputMessage = result.summary)
@@ -545,10 +573,10 @@ class MasterOrchestrator(
                     if (call.skillId in UI_CHANGING_SKILLS) {
                         settleUi(
                             when (call.skillId) {
-                                "open_app" -> 1000L
-                                "type_text" -> 150L
-                                else -> 250L
-                            }
+                                "type_text" -> 60L
+                                else -> 120L
+                            },
+                            packageBefore
                         )
                     }
                 }

@@ -272,6 +272,27 @@ class NexAgentViewModel(
         }
     }
 
+    fun setVoiceName(name: String) {
+        viewModelScope.launch {
+            container.preferencesRepository.setVoiceName(name)
+            container.voiceAgentController.voiceName = name
+        }
+    }
+
+    /** Plays a sample in the chosen voice; [onResult] gets null on success or the reason it failed. */
+    fun testVoice(sample: String, onResult: (String?) -> Unit) {
+        viewModelScope.launch { onResult(container.voiceAgentController.testVoice(sample)) }
+    }
+
+    fun setHandsFree(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepository.setHandsFree(enabled)
+            if (enabled && permissions.value.microphone == com.nabil.nexagnet.automation.PermissionState.GRANTED) {
+                VoiceListeningService.start(appContext)
+            }
+        }
+    }
+
     fun setRequireConfirmation(required: Boolean) {
         viewModelScope.launch {
             container.preferencesRepository.setRequireConfirmationForSensitive(required)

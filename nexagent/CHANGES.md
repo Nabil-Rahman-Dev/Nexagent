@@ -74,3 +74,29 @@
 - Actions: new `click_element(index)` taps exactly the numbered item the AI saw (works for unlabeled icons and
   duplicate labels); Send/Pay/Delete safeguards also apply to it.
 - UI: aurora background is drawn once and moved by the GPU layer; Home no longer recomposes on every audio frame.
+
+# v1.6 - speed, hands-free, no confirmations
+
+- Always listening (default ON): no wake word, the conversation stays open until you say "stop listening"; saying the
+  wake word resumes it. Quick switch in Settings.
+- "Ask before risky actions" is now OFF by default (switch in Settings): the agent does exactly what you say in one go.
+  Passwords / OTP / card numbers remain blocked.
+- Speed: follow-up AI rounds use the fastest model with minimal thinking; DB reads run in parallel and DB writes no longer
+  block the first AI call; after opening an app it continues the moment the app is visible; screen-settle polling 100 ms.
+- Home shows what the agent is doing (Listening / Working on it / Speaking).
+- ARCHITECTURE.md added.
+
+# v2.0
+
+- Voice picker (Settings > Voice): six soft female Gemini voices, saved and used for EVERY spoken reply and for the
+  pre-downloaded phrases. "Test voice" plays a sample and, if Gemini refuses, shows the exact reason (HTTP code and message).
+- TTS robustness: each TTS model is tried with both request formats before moving on; errors are recorded.
+- Home: "Recent" list of the last three tasks, haptic feedback on the mic, live status text.
+- Version 2.0.0 (code 2).
+
+# v2.1 - smooth voice
+
+- One AudioTrack per reply: sentences are written into the same stream, so there are no gaps, restarts or clicks between them.
+- 10 ms fade-in and 25 ms fade-out remove the pop at the start/end of speech.
+- Text is sent as at most two pieces (a short first sentence for a fast start, then the rest as one piece) -> fewer seams.
+- About one second of audio buffer, so a slow network chunk does not make playback stutter.

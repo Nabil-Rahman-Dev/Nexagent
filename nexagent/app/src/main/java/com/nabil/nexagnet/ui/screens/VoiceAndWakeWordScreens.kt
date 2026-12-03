@@ -86,6 +86,7 @@ fun VoiceAssistantScreen(viewModel: NexAgentViewModel) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        item { VoicePickerCard(viewModel) }
         item {
             NexCard(accentBorder = true) {
                 Column(

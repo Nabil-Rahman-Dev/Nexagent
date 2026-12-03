@@ -111,6 +111,9 @@ fun HomeDashboardScreen(
     val partial by viewModel.partialTranscript.collectAsStateWithLifecycle()
     val voiceError by viewModel.voiceError.collectAsStateWithLifecycle()
     val wakeTelemetry = viewModel.wakeWordTelemetry.collectAsStateWithLifecycle()
+    val activity by com.nabil.nexagnet.automation.AgentActivityBus.state.collectAsStateWithLifecycle()
+    val history by viewModel.taskHistory.collectAsStateWithLifecycle()
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
     LaunchedEffect(Unit) { viewModel.refreshSystemStatus() }
 
@@ -127,7 +130,12 @@ fun HomeDashboardScreen(
         item {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = if (isRecording) "Listening" else "How can I help?",
+                    text = when {
+                        isRecording || activity == com.nabil.nexagnet.automation.AgentActivityState.LISTENING -> "Listening"
+                        activity == com.nabil.nexagnet.automation.AgentActivityState.THINKING -> "Working on it"
+                        activity == com.nabil.nexagnet.automation.AgentActivityState.SPEAKING -> "Speaking"
+                        else -> "How can I help?"
+                    },
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -159,6 +167,7 @@ fun HomeDashboardScreen(
                     }
                     .clip(CircleShape)
                     .clickable(enabled = !emergencyHalted) {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                         if (isRecording) viewModel.stopTapToTalk() else viewModel.startTapToTalk()
                     }
                     .testTag("home_mic_orb"),
@@ -245,6 +254,37 @@ fun HomeDashboardScreen(
                                 Spacer(Modifier.height(6.dp))
                                 Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Recent activity
+        if (history.isNotEmpty()) {
+            item {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Recent", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+                    history.sortedByDescending { it.updatedAt }.take(3).forEach { rec ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .glass(radius = 16.dp)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                rec.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                rec.state.lowercase().replace('_', ' '),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
                         }
                     }
                 }

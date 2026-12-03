@@ -64,6 +64,9 @@ object VoiceServiceState {
 class VoiceListeningService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** Set when the user says "stop listening"; hands-free resumes after the wake word. */
+    @Volatile private var handsFreePaused = false
     private val sessionMutex = Mutex()
     @Volatile private var sessionActive = false
     private var sessionJob: Job? = null
@@ -195,14 +198,24 @@ class VoiceListeningService : Service() {
         var failures = 0
         while (currentCoroutineContext().isActive) {
             val prefs = c.preferencesRepository.settingsFlow.first()
-            if (c.emergencyStopController.emergencyHalted.value || !prefs.wakeWordEnabled ||
+            val handsFree = prefs.handsFree && !handsFreePaused
+            if (c.emergencyStopController.emergencyHalted.value || (!handsFree && !prefs.wakeWordEnabled) ||
                 sessionActive || AgentActivityBus.appInForeground.value
             ) {
                 c.wakeWordEngine.updateLoopTelemetry(
                     listening = false,
-                    status = if (prefs.wakeWordEnabled) "Paused" else "Wake word disabled (bubble tap still works)"
+                    status = if (prefs.wakeWordEnabled || handsFree) "Paused" else "Wake word disabled (bubble tap still works)"
                 )
                 delay(700L)
+                continue
+            }
+
+            if (handsFree) {
+                // Always listening: open a conversation straight away, no wake word.
+                c.wakeWordEngine.updateLoopTelemetry(true, status = "Listening (hands-free)")
+                beginConversation(skipWakeWord = true, spokenWithWake = null, quiet = true)
+                while (sessionActive) delay(200L)
+                delay(300L)
                 continue
             }
 
@@ -235,6 +248,7 @@ class VoiceListeningService : Service() {
                 sensitivity = prefs.wakeWordSensitivity
             )
             if (matched) {
+                handsFreePaused = false
                 val trailing = transcript.replace(prefs.wakeWordPhrase, "", ignoreCase = true)
                     .trim(' ', ',', '.', '!', '?')
                 beginConversation(skipWakeWord = false, spokenWithWake = trailing.takeIf { it.length > 2 })
@@ -246,13 +260,13 @@ class VoiceListeningService : Service() {
 
     // ---------------------------------------------------------------- conversation session
 
-    private fun beginConversation(skipWakeWord: Boolean, spokenWithWake: String? = null) {
+    private fun beginConversation(skipWakeWord: Boolean, spokenWithWake: String? = null, quiet: Boolean = false) {
         if (sessionActive) return
         sessionActive = true
         sessionJob = serviceScope.launch {
             sessionMutex.withLock {
                 try {
-                    runConversation(spokenWithWake)
+                    runConversation(spokenWithWake, quiet)
                 } finally {
                     sessionActive = false
                     AgentActivityBus.setState(AgentActivityState.IDLE)
@@ -269,17 +283,18 @@ class VoiceListeningService : Service() {
         AgentActivityBus.setState(AgentActivityState.IDLE)
     }
 
-    private suspend fun runConversation(initial: String?) {
+    private suspend fun runConversation(initial: String?, quiet: Boolean) {
         val c = container
         val voice = c.voiceAgentController
         val prefs = c.preferencesRepository.settingsFlow.first()
         var text: String? = initial
         var turns = 0
         var silentRounds = 0
+        val handsFree = prefs.handsFree && !handsFreePaused
 
         while (currentCoroutineContext().isActive && !c.emergencyStopController.emergencyHalted.value) {
             if (text.isNullOrBlank()) {
-                if (turns == 0) {
+                if (turns == 0 && !quiet) {
                     AgentActivityBus.setState(AgentActivityState.SPEAKING)
                     voice.speakAndWait(tr(prefs.preferredLanguage, "Yes?", "জি, বলুন?"), prefs.preferredLanguage)
                 }
@@ -291,6 +306,12 @@ class VoiceListeningService : Service() {
                     return
                 }
                 text = out.text
+                if (handsFree && (text.isNullOrBlank() || text.trim().length < 3)) {
+                    // Hands-free never hangs up on silence or stray noise; it just keeps listening.
+                    text = null
+                    if (out.error != null && out.error != "no speech") delay(1_500L)
+                    continue
+                }
                 if (text.isNullOrBlank()) {
                     if (turns == 0 && out.error?.contains("network", true) == true) {
                         voice.speakAndWait(
@@ -307,7 +328,16 @@ class VoiceListeningService : Service() {
 
             if (isEndPhrase(text)) {
                 AgentActivityBus.setState(AgentActivityState.SPEAKING)
-                voice.speakAndWait(tr(prefs.preferredLanguage, "Okay.", "ঠিক আছে।"), prefs.preferredLanguage)
+                if (handsFree) {
+                    handsFreePaused = true
+                    voice.speakAndWait(
+                        tr(prefs.preferredLanguage, "Okay, I stopped listening. Say \"${prefs.wakeWordPhrase}\" to wake me.",
+                            "ঠিক আছে, শোনা বন্ধ করলাম। ডাকতে বলুন \"${prefs.wakeWordPhrase}\"।"),
+                        prefs.preferredLanguage
+                    )
+                } else {
+                    voice.speakAndWait(tr(prefs.preferredLanguage, "Okay.", "ঠিক আছে।"), prefs.preferredLanguage)
+                }
                 return
             }
 
@@ -319,7 +349,7 @@ class VoiceListeningService : Service() {
                 AgentActivityBus.setState(AgentActivityState.SPEAKING)
                 voice.speakAndWait(reply, prefs.preferredLanguage)
             }
-            if (!prefs.followUpListening || turns >= MAX_FOLLOW_UP_TURNS) return
+            if (!handsFree && (!prefs.followUpListening || turns >= MAX_FOLLOW_UP_TURNS)) return
             text = null
         }
     }

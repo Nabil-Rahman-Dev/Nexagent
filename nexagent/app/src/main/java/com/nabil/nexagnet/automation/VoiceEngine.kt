@@ -300,6 +300,10 @@ class VoiceAgentController(
     private var speakJob: Job? = null
     private var cloudVoice: CloudVoicePlayer? = null
     private var cloudListener: GeminiSpeechListener? = null
+    private var ttsClient: GeminiTtsClient? = null
+
+    /** Chosen Gemini voice (kept in sync with Settings). */
+    @Volatile var voiceName: String = GeminiTtsClient.DEFAULT_VOICE
     @Volatile private var sttFailStreak = 0
     @Volatile private var sttBackoffUntil = 0L
     private var apiKeyProvider: (() -> String?)? = null
@@ -313,6 +317,7 @@ class VoiceAgentController(
 
     /** Enables the sweet Gemini female voice (needs the BYOK key). Falls back to the on-device voice. */
     fun attachCloudVoice(tts: GeminiTtsClient, apiKey: () -> String?) {
+        ttsClient = tts
         cloudVoice = CloudVoicePlayer(tts)
         cloudListener = GeminiSpeechListener()
         apiKeyProvider = apiKey
@@ -322,7 +327,7 @@ class VoiceAgentController(
     fun prefetchPhrases(vararg phrases: String) {
         val player = cloudVoice ?: return
         val key = apiKeyProvider?.invoke() ?: return
-        speechScope.launch { phrases.forEach { runCatching { player.prefetch(key, it) } } }
+        speechScope.launch { phrases.forEach { runCatching { player.prefetch(key, it, voiceName) } } }
     }
 
     private val speechWaiters = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Unit>>()
@@ -647,6 +652,22 @@ class VoiceAgentController(
         }
     }
 
+    /** Speaks a sample in the chosen voice. Returns null on success, otherwise the reason it failed. */
+    suspend fun testVoice(sample: String): String? {
+        val cv = cloudVoice ?: return "Voice engine is not ready."
+        val key = apiKeyProvider?.invoke()
+        if (key.isNullOrBlank()) return "Add your Gemini key first (Settings > Gemini key)."
+        cloudFailStreak = 0
+        cloudBackoffUntil = 0L
+        stopPlaybackOnly()
+        val ok = cv.speak(
+            scope = speechScope, apiKey = key, text = sample, voice = voiceName,
+            onStart = { _isSpeaking.value = true }, onEnd = { _isSpeaking.value = false }
+        )
+        _isSpeaking.value = false
+        return if (ok) null else ttsClient?.lastError?.ifBlank { null } ?: "Gemini voice did not return audio."
+    }
+
     /** Fire-and-forget: a new utterance interrupts the previous one. */
     fun speak(text: String, language: PreferredLanguage = PreferredLanguage.AUTO) {
         if (text.isBlank()) return
@@ -671,6 +692,7 @@ class VoiceAgentController(
                 scope = speechScope,
                 apiKey = key,
                 text = text,
+                voice = voiceName,
                 onStart = { _isSpeaking.value = true },
                 onEnd = { _isSpeaking.value = false }
             )

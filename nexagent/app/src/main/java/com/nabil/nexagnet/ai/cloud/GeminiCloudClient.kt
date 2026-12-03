@@ -349,7 +349,7 @@ class GeminiCloudClient {
     private fun thinkingFor(modelId: String): GeminiThinkingConfig? {
         val m = Regex("""gemini-(\d+)""").find(modelId)?.groupValues?.get(1)?.toIntOrNull()
         return when {
-            m != null && m >= 3 -> GeminiThinkingConfig(thinkingLevel = "low")
+            m != null && m >= 3 -> GeminiThinkingConfig(thinkingLevel = if (modelId.contains("lite")) "minimal" else "low")
             m == 2 && modelId.contains("flash") -> GeminiThinkingConfig(thinkingBudget = 0)
             else -> null
         }

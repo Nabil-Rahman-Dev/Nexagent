@@ -31,7 +31,11 @@ import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nabil.nexagnet.ui.NexAgentViewModel
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,12 +87,29 @@ private val hubGroups = listOf(
 )
 
 @Composable
-fun SettingsHubScreen(onNavigate: (String) -> Unit) {
+fun SettingsHubScreen(viewModel: NexAgentViewModel, onNavigate: (String) -> Unit) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
+        item {
+            Column(modifier = Modifier.fillMaxWidth().glass(radius = 20.dp).padding(horizontal = 16.dp, vertical = 6.dp)) {
+                QuickSwitch(
+                    title = "Always listening",
+                    subtitle = "No wake word. Say \"stop listening\" to pause.",
+                    checked = settings.handsFree,
+                    onChange = { viewModel.setHandsFree(it) }
+                )
+                QuickSwitch(
+                    title = "Ask before risky actions",
+                    subtitle = if (settings.requireConfirmationForSensitive) "Send, pay and delete wait for your OK" else "Off: it does exactly what you say",
+                    checked = settings.requireConfirmationForSensitive,
+                    onChange = { viewModel.setRequireConfirmation(it) }
+                )
+            }
+        }
         hubGroups.forEach { group ->
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -132,5 +153,19 @@ fun SettingsHubScreen(onNavigate: (String) -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun QuickSwitch(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
