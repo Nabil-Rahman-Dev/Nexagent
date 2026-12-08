@@ -72,7 +72,7 @@ class GeminiTtsClient {
     }
 
     private fun callModel(apiKey: String, model: String, text: String, voice: String, isLegacy: Boolean): CallResult {
-        val styled = if (isLegacy) "Say in a very soft, sweet, warm and gentle female voice: $text" else text
+        val styled = if (isLegacy) "Say in a very soft, sweet, warm, tender and slightly romantic young female voice: $text" else text
 
         val part = JSONObject().put("text", styled)
         if (!isLegacy) part.put("speechMetadata", JSONObject().put("style", STYLE))
@@ -133,7 +133,7 @@ class GeminiTtsClient {
     companion object {
         /** "Sulafat" = warm female voice. Other soft female options: Achernar, Vindemiatrix, Leda, Aoede. */
         const val DEFAULT_VOICE = "Sulafat"
-        private const val STYLE = "very sweet, soft, warm and gentle young woman, friendly smile, natural pace"
+        private const val STYLE = "a young woman, very sweet, soft, warm and tender, slightly romantic and affectionate, gentle smile in the voice, natural unhurried pace"
         private val TTS_MODELS = listOf(
             "gemini-3.8-flash-lite-tts",
             "gemini-3.8-flash-tts",

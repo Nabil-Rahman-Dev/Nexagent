@@ -47,6 +47,7 @@ import com.nabil.nexagnet.ui.screens.PermissionsDashboardScreen
 import com.nabil.nexagnet.ui.screens.RunningTasksScreen
 import com.nabil.nexagnet.ui.screens.SecurityCenterScreen
 import com.nabil.nexagnet.ui.screens.AutoReplyScreen
+import com.nabil.nexagnet.ui.screens.MacrosScreen
 import com.nabil.nexagnet.ui.screens.SettingsHubScreen
 import com.nabil.nexagnet.ui.screens.SetupWizardScreen
 import com.nabil.nexagnet.ui.screens.SkillsManagerScreen
@@ -77,6 +78,7 @@ object NexRoute {
     const val SETTINGS = "settings_hub"
     const val GENERAL = "general_settings"
     const val AUTO_REPLY = "auto_reply"
+    const val MACROS = "routines"
     const val ABOUT = "about_nexagent"
 }
 
@@ -127,6 +129,7 @@ fun NexAgentRootNavigation(viewModel: NexAgentViewModel) {
         NexRoute.MEMORY -> "Memory"
         NexRoute.GENERAL -> "General"
         NexRoute.AUTO_REPLY -> "Auto reply"
+        NexRoute.MACROS -> "Routines"
         NexRoute.ABOUT -> "About"
         else -> "NexAgent"
     }
@@ -255,6 +258,7 @@ fun NexAgentRootNavigation(viewModel: NexAgentViewModel) {
                         composable(NexRoute.AI_CHAT) { AiChatScreen(viewModel) }
                         composable(NexRoute.VOICE_ASSISTANT) { VoiceAssistantScreen(viewModel) }
                         composable(NexRoute.AUTO_REPLY) { AutoReplyScreen(viewModel) }
+                        composable(NexRoute.MACROS) { MacrosScreen(viewModel) }
                         composable(NexRoute.WAKE_WORD) { WakeWordSettingsScreen(viewModel) }
                         composable(NexRoute.AGENTS) { AgentDashboardScreen(viewModel) }
                         composable(NexRoute.SKILLS) { SkillsManagerScreen(viewModel) }

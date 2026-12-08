@@ -110,4 +110,18 @@ class HybridAiRouterAndLocalEngineTest {
             localEngine.classifyComplexity("Open YouTube and search lofi music")
         )
     }
+
+    @Test
+    fun `parses routine commands`() {
+        val once = localEngine.parseLocalPlan("Run my routine \"Daily check\"").steps[0]
+        assertEquals("run_macro", once.skillId)
+        assertEquals("Daily check", once.args["name"])
+        assertEquals(1, once.args["times"])
+
+        val ten = localEngine.parseLocalPlan("Run my routine \"Daily check\" 10 times").steps[0]
+        assertEquals(10, ten.args["times"])
+
+        val loop = localEngine.parseLocalPlan("Run my routine \"Daily check\" in a loop until I stop you").steps[0]
+        assertEquals(0, loop.args["times"])
+    }
 }

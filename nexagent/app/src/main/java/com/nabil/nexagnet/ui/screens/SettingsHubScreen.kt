@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
@@ -57,6 +58,7 @@ private val hubGroups = listOf(
         listOf(
             HubItem("Voice", "Listening mode and speech", Icons.Filled.Mic, NexRoute.VOICE_ASSISTANT),
             HubItem("Wake word", "Name that wakes the assistant", Icons.Filled.GraphicEq, NexRoute.WAKE_WORD),
+            HubItem("Routines", "Teach a task once, repeat or loop it", Icons.Filled.Repeat, NexRoute.MACROS),
             HubItem("Auto reply", "Answers messages and missed calls", Icons.AutoMirrored.Filled.Reply, NexRoute.AUTO_REPLY),
             HubItem("Skills", "What the assistant can do", Icons.Filled.Extension, NexRoute.SKILLS)
         )
@@ -89,6 +91,7 @@ private val hubGroups = listOf(
 @Composable
 fun SettingsHubScreen(viewModel: NexAgentViewModel, onNavigate: (String) -> Unit) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val lastCall by com.nabil.nexagnet.ai.brain.BrainMetrics.last.collectAsStateWithLifecycle()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -151,6 +154,18 @@ fun SettingsHubScreen(viewModel: NexAgentViewModel, onNavigate: (String) -> Unit
                         }
                     }
                 }
+            }
+        }
+        lastCall?.let { stat ->
+            item {
+                val tokens = listOfNotNull(stat.promptTokens, stat.outputTokens).sum()
+                Text(
+                    "Last AI call: " + "%.1f".format(stat.latencyMs / 1000.0) + " s" +
+                        (if (tokens > 0) " - $tokens tokens" else "") + " - " + stat.model,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(start = 6.dp, top = 4.dp)
+                )
             }
         }
     }

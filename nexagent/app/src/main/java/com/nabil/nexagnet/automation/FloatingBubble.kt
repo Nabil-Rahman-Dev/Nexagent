@@ -19,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
@@ -103,6 +104,9 @@ private class OrbView(context: Context) : View(context) {
         }
     }
 }
+
+/** One row of the bubble's tap menu. */
+data class BubbleMenuItem(val title: String, val checked: Boolean = false, val onClick: () -> Unit)
 
 class FloatingBubbleController(
     private val context: Context,
@@ -216,6 +220,71 @@ class FloatingBubbleController(
         }
     }
 
+    private var menuRoot: FrameLayout? = null
+
+    fun dismissMenu() {
+        handler.post {
+            menuRoot?.let { runCatching { wm.removeView(it) } }
+            menuRoot = null
+        }
+    }
+
+    /** Small glass menu next to the orb; tapping anywhere else closes it. */
+    fun showMenu(items: List<BubbleMenuItem>) {
+        handler.post {
+            if (menuRoot != null) {
+                menuRoot?.let { runCatching { wm.removeView(it) } }
+                menuRoot = null
+                return@post
+            }
+            if (!Settings.canDrawOverlays(context)) return@post
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#F2101820"))
+                    cornerRadius = dp(18).toFloat()
+                    setStroke(dp(1), Color.parseColor("#5500E5FF"))
+                }
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+            }
+            items.forEach { item ->
+                card.addView(
+                    TextView(context).apply {
+                        text = (if (item.checked) "\u2713  " else "     ") + item.title
+                        setTextColor(if (item.checked) Color.parseColor("#00E5FF") else Color.WHITE)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                        setPadding(dp(16), dp(12), dp(16), dp(12))
+                        setOnClickListener {
+                            dismissMenu()
+                            item.onClick()
+                        }
+                    }
+                )
+            }
+            val screenW = context.resources.displayMetrics.widthPixels
+            val screenH = context.resources.displayMetrics.heightPixels
+            val cardW = dp(230)
+            val frame = FrameLayout(context).apply {
+                setOnClickListener { dismissMenu() }
+                addView(
+                    card,
+                    FrameLayout.LayoutParams(cardW, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+                        leftMargin = ((params?.x ?: 0) + dp(64)).coerceAtMost(screenW - cardW - dp(8)).coerceAtLeast(dp(8))
+                        topMargin = (params?.y ?: dp(200)).coerceAtMost(screenH - dp(60) * (items.size + 1)).coerceAtLeast(dp(40))
+                    }
+                )
+            }
+            val wlp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            )
+            runCatching { wm.addView(frame, wlp) }.onSuccess { menuRoot = frame }
+        }
+    }
+
     fun setState(state: AgentActivityState) {
         handler.post { orb?.state = state }
     }
@@ -233,6 +302,8 @@ class FloatingBubbleController(
     fun hide() {
         handler.post {
             handler.removeCallbacks(hideLabel)
+            menuRoot?.let { runCatching { wm.removeView(it) } }
+            menuRoot = null
             root?.let { runCatching { wm.removeView(it) } }
             root = null
             orb = null

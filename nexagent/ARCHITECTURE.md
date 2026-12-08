@@ -25,3 +25,7 @@ Rules of the loop
 - After each UI step the app waits for the screen to settle, re-reads it (numbered list) and asks for the next step.
 - A failed step never ends the task; three failures in a row do.
 - Credentials (passwords, OTP, card numbers) are always blocked. "Ask before risky actions" is optional (off by default).
+
+Modes and routines
+- NORMAL: fast model, <= 8 rounds, conversational. TASK: selected model for the first plan, <= 40 rounds, progress notes.
+- MacroRecorder (events while recording) -> MacroStore (macros.json) -> run_macro / create_macro skills -> same skill executor.

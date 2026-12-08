@@ -67,6 +67,7 @@ class SkillRegistry {
     init {
         registerCoreSkills()
         registerExtendedSkills()
+        registerMacroSkills()
     }
 
     fun getAllSkills(): List<AgentSkill> = skills.values.toList()

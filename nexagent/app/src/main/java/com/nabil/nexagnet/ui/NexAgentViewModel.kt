@@ -272,6 +272,35 @@ class NexAgentViewModel(
         }
     }
 
+    fun setAssistantMode(mode: com.nabil.nexagnet.domain.AssistantMode) {
+        viewModelScope.launch { container.preferencesRepository.setAssistantMode(mode) }
+    }
+
+    // ---- routines (macros)
+    val macros = com.nabil.nexagnet.automation.MacroStore.macros
+    val macroRecording = com.nabil.nexagnet.automation.MacroRecorder.recording
+    val macroStepCount = com.nabil.nexagnet.automation.MacroRecorder.stepCount
+
+    /** Starts watching what you do in other apps. Returns false if Accessibility is off. */
+    fun startMacroRecording(): Boolean = com.nabil.nexagnet.automation.MacroRecorder.start()
+
+    fun stopMacroRecording(): com.nabil.nexagnet.automation.Macro? =
+        com.nabil.nexagnet.automation.MacroRecorder.stopAndSave(appContext)
+
+    fun renameMacro(old: String, new: String) {
+        com.nabil.nexagnet.automation.MacroStore.rename(appContext, old, new)
+    }
+
+    fun deleteMacro(name: String) {
+        com.nabil.nexagnet.automation.MacroStore.delete(appContext, name)
+    }
+
+    /** times = 0 loops until stopped. */
+    fun runMacro(name: String, times: Int) {
+        val phrase = if (times == 0) "in a loop until I stop you" else "$times time" + if (times == 1) "" else "s"
+        sendCommand("Run my routine \"$name\" $phrase")
+    }
+
     fun setVoiceName(name: String) {
         viewModelScope.launch {
             container.preferencesRepository.setVoiceName(name)

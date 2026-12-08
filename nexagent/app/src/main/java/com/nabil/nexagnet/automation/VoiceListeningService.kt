@@ -24,6 +24,7 @@ import androidx.work.WorkerParameters
 import com.nabil.nexagnet.MainActivity
 import com.nabil.nexagnet.NexAgentApp
 import com.nabil.nexagnet.R
+import com.nabil.nexagnet.domain.AssistantMode
 import com.nabil.nexagnet.domain.PreferredLanguage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -135,9 +136,7 @@ class VoiceListeningService : Service() {
 
         bubble = FloatingBubbleController(
             context = this,
-            onTap = {
-                if (sessionActive) cancelSession() else beginConversation(skipWakeWord = true)
-            },
+            onTap = { serviceScope.launch { showBubbleMenu() } },
             onLongPress = {
                 val open = Intent(this, MainActivity::class.java)
                     .putExtra(MainActivity.EXTRA_STAY_OPEN, true)
@@ -259,6 +258,63 @@ class VoiceListeningService : Service() {
     }
 
     // ---------------------------------------------------------------- conversation session
+
+    /** Tap on the orb: talk / pause, Normal vs Task mode, record a routine, stop the current task. */
+    private suspend fun showBubbleMenu() {
+        val prefs = container.preferencesRepository.settingsFlow.first()
+        val lang = prefs.preferredLanguage
+        val items = buildList {
+            if (sessionActive) {
+                add(BubbleMenuItem(tr(lang, "Pause listening", "শোনা থামান")) {
+                    handsFreePaused = true
+                    cancelSession()
+                })
+            } else {
+                add(BubbleMenuItem(tr(lang, "Talk to me", "কথা বলুন")) {
+                    handsFreePaused = false
+                    beginConversation(skipWakeWord = true)
+                })
+            }
+            add(BubbleMenuItem(tr(lang, "Normal mode", "নরমাল মোড"), prefs.assistantMode == AssistantMode.NORMAL) {
+                serviceScope.launch {
+                    container.preferencesRepository.setAssistantMode(AssistantMode.NORMAL)
+                    bubble?.showText(tr(lang, "Normal mode: quick answers", "নরমাল মোড: দ্রুত উত্তর"))
+                }
+            })
+            add(BubbleMenuItem(tr(lang, "Task mode", "টাস্ক মোড"), prefs.assistantMode == AssistantMode.TASK) {
+                serviceScope.launch {
+                    container.preferencesRepository.setAssistantMode(AssistantMode.TASK)
+                    bubble?.showText(tr(lang, "Task mode: big jobs, done properly", "টাস্ক মোড: বড় কাজ, ভালো করে"))
+                }
+            })
+            if (MacroRecorder.isRecording) {
+                add(BubbleMenuItem(tr(lang, "Stop recording", "রেকর্ড বন্ধ করুন")) {
+                    val saved = MacroRecorder.stopAndSave(this@VoiceListeningService)
+                    bubble?.showText(
+                        if (saved != null) "Saved \"${saved.name}\" (${saved.steps.size} steps)" else "Nothing was recorded"
+                    )
+                })
+            } else {
+                add(BubbleMenuItem(tr(lang, "Record a routine", "রুটিন রেকর্ড করুন")) {
+                    bubble?.showText(
+                        if (MacroRecorder.start()) "Recording. Do the task, then tap me > Stop recording."
+                        else "Turn on Accessibility first."
+                    )
+                })
+            }
+            add(BubbleMenuItem(tr(lang, "Stop current task", "বর্তমান কাজ থামান")) {
+                container.masterOrchestrator.stopCurrentTasks()
+                bubble?.showText(tr(lang, "Stopped", "থামালাম"))
+            })
+            add(BubbleMenuItem(tr(lang, "Open app", "অ্যাপ খুলুন")) {
+                val open = Intent(this@VoiceListeningService, MainActivity::class.java)
+                    .putExtra(MainActivity.EXTRA_STAY_OPEN, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                runCatching { startActivity(open) }
+            })
+        }
+        bubble?.showMenu(items)
+    }
 
     private fun beginConversation(skipWakeWord: Boolean, spokenWithWake: String? = null, quiet: Boolean = false) {
         if (sessionActive) return

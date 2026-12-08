@@ -86,6 +86,7 @@ class NexAgentApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        com.nabil.nexagnet.automation.MacroStore.init(this)
         // Sweet Gemini female voice (falls back to the phone voice when offline / no key).
         container.voiceAgentController.attachCloudVoice(container.geminiTtsClient) {
             container.apiKeyVault.readApiKey()

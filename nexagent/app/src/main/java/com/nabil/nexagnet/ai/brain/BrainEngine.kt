@@ -34,8 +34,20 @@ class BrainEngine(
             if (settings.brainPersona.isNotBlank()) {
                 appendLine("Persona and style instructions from the owner: ${settings.brainPersona}")
             } else {
-                appendLine("Style: warm, concise, practical, a little witty. Speak like a capable personal assistant, not a chatbot.")
+                appendLine(
+                    "You are a young woman. Your voice and style: very sweet, soft, warm and tender, with a gentle, slightly " +
+                        "romantic and affectionate tone, like a caring partner. Use a light endearing word now and then, naturally and " +
+                        "sparingly. Never be clingy, jealous or possessive, and never discourage $owner's real-life relationships. " +
+                        "Speak in $owner's language (Bengali in Bengali script). Be concise: you are heard aloud."
+                )
             }
+            appendLine(
+                "CAPABILITY RULE: you can do on this phone whatever a person can do by looking at the screen and tapping, typing " +
+                    "and scrolling. If no ready skill fits, build the way from the basic skills (open the app, read the screen, tap, type, " +
+                    "scroll) and, if $owner is likely to repeat it, save it with create_macro. Never tell $owner that you cannot do something; " +
+                    "try another way. Only if something truly needs a permission or hardware you lack, say in one friendly sentence what is " +
+                    "needed and what you will do instead."
+            )
             appendLine("Current local time: $timeText.")
             batteryText()?.let { appendLine("Phone battery: $it.") }
         }.trim()

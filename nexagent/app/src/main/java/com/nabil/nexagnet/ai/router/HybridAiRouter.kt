@@ -107,4 +107,8 @@ class HybridAiRouter(
             }
         )
     }
+
+    /** One short cloud question (used for result verification). Null when it fails. */
+    suspend fun askQuick(apiKey: String, modelId: String, system: String, userText: String): String? =
+        cloudClient.generateReply(apiKey, modelId, system, emptyList(), userText).getOrNull()
 }

@@ -72,7 +72,15 @@ data class GeminiCandidate(
 
 @JsonClass(generateAdapter = true)
 data class GeminiGenerateResponse(
-    val candidates: List<GeminiCandidate>? = null
+    val candidates: List<GeminiCandidate>? = null,
+    val usageMetadata: GeminiUsageMetadata? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiUsageMetadata(
+    val promptTokenCount: Int? = null,
+    val candidatesTokenCount: Int? = null,
+    val totalTokenCount: Int? = null
 )
 
 interface GeminiRestApi {
@@ -391,8 +399,19 @@ class GeminiCloudClient {
                     request.copy(generationConfig = cfg.copy(thinkingConfig = if (useThinking) thinkingFor(model) else null))
                 } else request
                 try {
+                    val startedAt = System.nanoTime()
                     val resp = api.generateContent(modelId = model, apiKey = apiKey.trim(), body = req)
                     if (resp.isSuccessful) {
+                        val usage = resp.body()?.usageMetadata
+                        com.nabil.nexagnet.ai.brain.BrainMetrics.record(
+                            com.nabil.nexagnet.ai.brain.BrainCallStat(
+                                model = model,
+                                latencyMs = (System.nanoTime() - startedAt) / 1_000_000,
+                                promptTokens = usage?.promptTokenCount,
+                                outputTokens = usage?.candidatesTokenCount,
+                                at = System.currentTimeMillis()
+                            )
+                        )
                         val text = resp.body()?.candidates?.firstOrNull()?.content?.parts
                             ?.filter { it.thought != true }
                             ?.mapNotNull { it.text }

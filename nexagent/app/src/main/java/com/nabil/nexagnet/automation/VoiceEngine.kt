@@ -649,6 +649,10 @@ class VoiceAgentController(
             } ?: return
         if (runCatching { engine.setVoice(best) }.getOrDefault(TextToSpeech.ERROR) == TextToSpeech.SUCCESS) {
             lastVoiceLang = tag
+            // Android does not report a voice's gender. If the name does not say "female", raise the pitch so
+            // the phone's own voice never sounds male.
+            val named = best.name.lowercase().contains("female")
+            engine.setPitch(if (named) 1.1f else 1.35f)
         }
     }
 
@@ -688,14 +692,21 @@ class VoiceAgentController(
         if (cv != null && !key.isNullOrBlank() && System.currentTimeMillis() >= cloudBackoffUntil) {
             // No overall timeout here: a long reply may legitimately play for a while. Each network call
             // has its own timeout inside the TTS client, and a failed first sentence returns false.
-            val ok = cv.speak(
-                scope = speechScope,
-                apiKey = key,
-                text = text,
-                voice = voiceName,
-                onStart = { _isSpeaking.value = true },
-                onEnd = { _isSpeaking.value = false }
-            )
+            // One quick retry before giving up on the sweet cloud voice (a single network hiccup must not
+            // switch the assistant to the phone's plain voice).
+            var ok = false
+            for (attempt in 0..1) {
+                ok = cv.speak(
+                    scope = speechScope,
+                    apiKey = key,
+                    text = text,
+                    voice = voiceName,
+                    onStart = { _isSpeaking.value = true },
+                    onEnd = { _isSpeaking.value = false }
+                )
+                if (ok) break
+                kotlinx.coroutines.delay(300L)
+            }
             if (ok) {
                 cloudFailStreak = 0
                 return
@@ -703,7 +714,7 @@ class VoiceAgentController(
             _isSpeaking.value = false
             cloudFailStreak++
             // Two failures in a row (offline / quota): use the device voice for a minute instead of stalling.
-            if (cloudFailStreak >= 2) cloudBackoffUntil = System.currentTimeMillis() + 60_000L
+            if (cloudFailStreak >= 2) cloudBackoffUntil = System.currentTimeMillis() + 20_000L
         }
         speakWithSystemTts(text, language)
     }

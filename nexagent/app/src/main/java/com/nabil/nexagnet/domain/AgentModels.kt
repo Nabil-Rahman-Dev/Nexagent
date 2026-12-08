@@ -262,3 +262,6 @@ sealed class NexAgentError(
         solution = "Disable battery optimization for NexAgent and enable Auto-start in OEM Phone Master settings."
     )
 }
+
+/** NORMAL = fast, chat-like replies. TASK = deep planning and finishing long jobs. */
+enum class AssistantMode { NORMAL, TASK }

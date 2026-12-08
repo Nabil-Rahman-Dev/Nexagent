@@ -53,7 +53,8 @@ data class ActiveTaskSnapshot(
     val isPaused: Boolean = false
 )
 
-private const val MAX_AGENT_ROUNDS = 25
+private const val MAX_TASK_ROUNDS = 40
+private const val MAX_NORMAL_ROUNDS = 8
 
 /** Skills that change what is on screen: after them we wait for the UI to settle before looking again. */
 private val UI_CHANGING_SKILLS = setOf(
@@ -204,11 +205,31 @@ class MasterOrchestrator(
 
         // Brain context is read BEFORE saving the new message so the history does not contain it twice.
         // Independent reads run in parallel; DB writes run alongside the first AI call instead of before it.
-        val (brainPrompt, history, memorySummary) = kotlinx.coroutines.coroutineScope {
+        val taskMode = prefs.assistantMode == com.nabil.nexagnet.domain.AssistantMode.TASK
+        val maxRounds = if (taskMode) MAX_TASK_ROUNDS else MAX_NORMAL_ROUNDS
+        val kind = com.nabil.nexagnet.ai.brain.TaskClassifier.classify(command)
+        // Intelligent routing: deep requests (and Task mode) get the stronger model, quick chat gets the fastest.
+        val useStrongModel = taskMode || com.nabil.nexagnet.ai.brain.TaskClassifier.needsStrongModel(kind)
+        val (basePrompt, history, memorySummary) = kotlinx.coroutines.coroutineScope {
             val a = async { brain.buildBrainPrompt(prefs) }
             val b = async { brain.buildHistory() }
             val c = async { brain.buildMemorySummary() }
             Triple(a.await(), b.await(), c.await())
+        }
+        val modeText = if (taskMode) {
+            "MODE: TASK (deep). The owner gave you a job. First understand the whole goal, silently plan every step, then do it " +
+                "completely without stopping to ask unless something is genuinely ambiguous. Verify on screen that each step worked, " +
+                "recover from problems, split big jobs into phases and keep track of what is done and what remains. Finish the entire job."
+        } else {
+            "MODE: NORMAL (fast). Reply immediately like a great chat assistant: answer questions directly in 1-3 spoken sentences, " +
+                "chat naturally, and still do any action the owner asks without asking permission."
+        }
+        val routines = com.nabil.nexagnet.automation.MacroStore.summaryForPrompt(appContext)
+        val brainPrompt = buildString {
+            append(basePrompt)
+            append("\n").append(modeText)
+            com.nabil.nexagnet.ai.brain.SpecialistRoles.instructionsFor(kind).takeIf { it.isNotBlank() }?.let { append("\n").append(it) }
+            if (routines.isNotBlank()) append("\nSaved routines you can run with run_macro (name, times):\n").append(routines)
         }
         val persistJob = scope.launch {
             memoryRepository.addMessage(role = "USER", content = command, language = lang)
@@ -256,13 +277,15 @@ class MasterOrchestrator(
         var routeError: NexAgentError? = null
         var nextScreen: String? = null
         var consecutiveFailures = 0
+        val doneSoFar = mutableListOf<String>()
+        var verifications = 0
 
         while (true) {
             val outcome = router.routeCommand(
                 command = currentInput,
                 apiKey = apiKey,
                 // Follow-up rounds only decide the next small step, so they use the fastest model.
-                modelId = if (round == 0) prefs.selectedModelId
+                modelId = if (round == 0 && useStrongModel) prefs.selectedModelId
                 else com.nabil.nexagnet.domain.GeminiModelOption.GEMINI_3_5_FLASH_LITE.modelId,
                 isOnline = online,
                 localOnlyMode = prefs.localOnlyMode,
@@ -332,11 +355,40 @@ class MasterOrchestrator(
                 break
             }
             consecutiveFailures = if (stepsOutcome.success) 0 else consecutiveFailures + 1
+            if (stepsOutcome.success) doneSoFar.addAll(plan.steps.map { it.title })
             if (stepsOutcome.outputs.any { it.contains("Denied by user") }) break
 
             val isCloud = outcome.routeMode == RouteMode.CLOUD_GEMINI
             val wantsMore = plan.continueLoop || !stepsOutcome.success
-            val canLoop = isCloud && wantsMore && consecutiveFailures < 3 && round < MAX_AGENT_ROUNDS - 1
+            val canLoop = isCloud && wantsMore && consecutiveFailures < 3 && round < maxRounds - 1
+
+            // Result verification (Task mode): before accepting "done", a quick check against the real screen.
+            if (!canLoop && taskMode && isCloud && stepsOutcome.success && !plan.continueLoop &&
+                round < maxRounds - 1 && verifications < 2 && !apiKey.isNullOrBlank() &&
+                AccessibilityBridge.isConnected.value && plan.steps.any { it.skillId in UI_CHANGING_SKILLS }
+            ) {
+                val screenNow = AccessibilityBridge.captureCurrentScreen()?.summarizeForAgent(60)
+                val verdict = router.askQuick(
+                    apiKey = apiKey,
+                    modelId = com.nabil.nexagnet.domain.GeminiModelOption.GEMINI_3_5_FLASH_LITE.modelId,
+                    system = "You verify whether a phone automation task is finished. You get the task, what was done and the " +
+                        "current screen. Reply with exactly DONE if the goal is clearly achieved; otherwise reply " +
+                        "'CONTINUE: <one sentence on what is still missing>'. Be strict, but do not invent extra work.",
+                    userText = "Task: $command\nDone so far: ${doneSoFar.takeLast(30).joinToString(" > ")}\n" +
+                        "Draft reply: ${plan.reply}\nCurrent screen:\n${screenNow ?: "(not readable)"}"
+                )
+                if (verdict != null && verdict.trim().uppercase().startsWith("CONTINUE")) {
+                    verifications++
+                    nextScreen = screenNow
+                    loopTurns.add(ChatTurn("user", currentInput))
+                    loopTurns.add(ChatTurn("model", "Plan: ${plan.steps.joinToString("; ") { it.title }}"))
+                    currentInput = "VERIFIER: the task is NOT finished yet. ${verdict.trim()}\n" +
+                        "Original task: $command\nDone so far: ${doneSoFar.takeLast(40).joinToString(" > ")}\n" +
+                        "Continue the task; when it is really finished set continue=false and give the final reply."
+                    round++
+                    continue
+                }
+            }
             if (!canLoop) break
 
             // Re-read the screen once it has settled so the next plan sees the real current state.
@@ -347,6 +399,7 @@ class MasterOrchestrator(
             currentInput = "OBSERVATION from the steps you just ran:\n${stepsOutcome.observation}\n" +
                 "The new screen is in Active Screen Context.\n" +
                 "Original task: $command\n" +
+                (if (doneSoFar.isNotEmpty()) "Done so far: ${doneSoFar.takeLast(40).joinToString(" > ")}\n" else "") +
                 "Do the next step toward the goal. If the task is fully done, set continue=false and give a short final reply."
             round++
             setAgentState(AgentRole.TASK_AGENT, AgentRuntimeState.ACTIVE, "Working on it (step ${round + 1})")
@@ -630,6 +683,9 @@ class MasterOrchestrator(
             )
         }
     }
+
+    /** Stops whatever the agent is doing right now (loops included) without shutting the listener down. */
+    fun stopCurrentTasks() = cancelAllRunningTasks(byEmergencyStop = false)
 
     private fun cancelAllRunningTasks(byEmergencyStop: Boolean) {
         confirmationWaiters.values.forEach { it.complete(false) }

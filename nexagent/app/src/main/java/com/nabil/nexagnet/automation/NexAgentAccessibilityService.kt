@@ -167,8 +167,20 @@ class NexAgentAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Intentionally empty. The screen is read on demand (captureCurrentScreen) only when the agent needs it;
-        // walking the whole UI tree on every content-change event made every app on the phone laggy.
+        // Cheap by design: the screen is read on demand. Events are only subscribed to while recording a routine.
+        if (event != null && MacroRecorder.isRecording) MacroRecorder.onEvent(this, event)
+    }
+
+    /** Subscribes to taps/typing/scrolling only while the user is recording a routine. */
+    fun setRecordingEvents(enabled: Boolean) {
+        val info = serviceInfo ?: return
+        info.eventTypes = if (enabled) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_VIEW_CLICKED or
+                AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED or AccessibilityEvent.TYPE_VIEW_SCROLLED
+        } else {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        }
+        serviceInfo = info
     }
 
     override fun onInterrupt() {

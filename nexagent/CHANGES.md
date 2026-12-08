@@ -100,3 +100,24 @@
 - 10 ms fade-in and 25 ms fade-out remove the pop at the start/end of speech.
 - Text is sent as at most two pieces (a short first sentence for a fast start, then the rest as one piece) -> fewer seams.
 - About one second of audio buffer, so a slow network chunk does not make playback stutter.
+
+# v3.0 - modes, routines, self-built skills
+
+- Tap the floating orb: menu with Talk/Pause, Normal mode, Task mode, Record a routine / Stop recording, Stop current task, Open app.
+- Normal mode: fastest model, quick chat-like answers, still does what you ask. Task mode: deep planning, up to 40 rounds,
+  keeps a "done so far" list so long jobs stay on track.
+- Routines (Settings > Routines): record a task once by doing it, then Run, x10 or Loop. Recording only subscribes to
+  taps/typing/scrolling while recording; passwords are never recorded. Voice/chat: Run my routine "name" 10 times / in a loop.
+- Self-built skills: the AI can save any sequence of actions with create_macro and replay it with run_macro; saved routines
+  are listed to the AI on every request. The persona rule forbids "I can't": it tries another way or says what is needed.
+- Voice: only female voices. Cloud voice is retried once before falling back; the phone-voice fallback is pitched up so it
+  never sounds male (Android cannot report a voice's gender). Sweeter, more tender speaking style.
+
+# v3.1 - brain upgrades (first slice of the Ultimate plan)
+
+- TaskClassifier (offline) + specialist role instructions (Research, Developer, Security, Vision, Automation).
+- Model routing: Task mode and deep kinds use the selected strong model for the first plan; quick chat uses the fastest.
+- BrainMetrics: latency and token usage of every cloud call (shown in Settings).
+- Result verification in Task mode: before accepting "done" a quick check against the real screen; if the goal is not met,
+  the loop continues (max 2 verifications).
+- docs/ULTIMATE_PLAN.md: honest gap analysis against the master prompt.

@@ -154,6 +154,22 @@ fun HomeDashboardScreen(
             }
         }
 
+        // Normal = quick chat-like answers. Task = big jobs planned and finished properly.
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilterChip(
+                    selected = settings.assistantMode == com.nabil.nexagnet.domain.AssistantMode.NORMAL,
+                    onClick = { viewModel.setAssistantMode(com.nabil.nexagnet.domain.AssistantMode.NORMAL) },
+                    label = { Text("Normal") }
+                )
+                FilterChip(
+                    selected = settings.assistantMode == com.nabil.nexagnet.domain.AssistantMode.TASK,
+                    onClick = { viewModel.setAssistantMode(com.nabil.nexagnet.domain.AssistantMode.TASK) },
+                    label = { Text("Task") }
+                )
+            }
+        }
+
         // Mic orb: the one primary action on the home screen
         item {
             Box(

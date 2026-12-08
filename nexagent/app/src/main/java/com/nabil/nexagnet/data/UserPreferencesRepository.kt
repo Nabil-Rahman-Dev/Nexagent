@@ -43,6 +43,7 @@ data class NexAgentSettings(
     val handsFree: Boolean = true,
     /** Gemini voice used for every spoken reply (all are female voices). */
     val voiceName: String = "Sulafat",
+    val assistantMode: com.nabil.nexagnet.domain.AssistantMode = com.nabil.nexagnet.domain.AssistantMode.NORMAL,
     val assistantName: String = "NexAgent",
     val ownerName: String = "",
     val brainPersona: String = ""
@@ -71,6 +72,7 @@ class UserPreferencesRepository(private val context: Context) {
         val FOLLOW_UP = booleanPreferencesKey("follow_up_listening")
         val HANDS_FREE = booleanPreferencesKey("hands_free_listening")
         val VOICE_NAME = stringPreferencesKey("voice_name")
+        val ASSISTANT_MODE = stringPreferencesKey("assistant_mode")
         val ASSISTANT_NAME = stringPreferencesKey("assistant_name")
         val OWNER_NAME = stringPreferencesKey("owner_name")
         val BRAIN_PERSONA = stringPreferencesKey("brain_persona")
@@ -104,6 +106,8 @@ class UserPreferencesRepository(private val context: Context) {
             followUpListening = prefs[Keys.FOLLOW_UP] ?: true,
             handsFree = prefs[Keys.HANDS_FREE] ?: true,
             voiceName = prefs[Keys.VOICE_NAME] ?: "Sulafat",
+            assistantMode = runCatching { com.nabil.nexagnet.domain.AssistantMode.valueOf(prefs[Keys.ASSISTANT_MODE] ?: "NORMAL") }
+                .getOrDefault(com.nabil.nexagnet.domain.AssistantMode.NORMAL),
             assistantName = prefs[Keys.ASSISTANT_NAME] ?: "NexAgent",
             ownerName = prefs[Keys.OWNER_NAME] ?: "",
             brainPersona = prefs[Keys.BRAIN_PERSONA] ?: ""
@@ -144,6 +148,10 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setVoiceFeedbackEnabled(enabled: Boolean) {
         context.nexAgentDataStore.edit { it[Keys.VOICE_FEEDBACK] = enabled }
+    }
+
+    suspend fun setAssistantMode(mode: com.nabil.nexagnet.domain.AssistantMode) {
+        context.nexAgentDataStore.edit { it[Keys.ASSISTANT_MODE] = mode.name }
     }
 
     suspend fun setVoiceName(name: String) {

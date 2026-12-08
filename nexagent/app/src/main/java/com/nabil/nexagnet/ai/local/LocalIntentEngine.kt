@@ -109,6 +109,17 @@ class LocalIntentEngine {
         val c = clause.trim().trimEnd('.', '!', '?', '\u0964')
         val ic = RegexOption.IGNORE_CASE
 
+        // --- Routines: Run my routine "Name" 10 times / in a loop
+        Regex("""^(?:please\s+)?(?:run|play|start|repeat|do)\s+(?:my\s+|the\s+)?(?:routine|macro)\s+(.+?)(?:\s+(\d+)\s+times?|\s+(in a loop.*|forever|until i stop.*|loop.*))?$""", ic).find(c)?.let {
+            val name = it.groupValues[1].trim().trim('"', '\u201C', '\u201D', ' ')
+            val times = when {
+                it.groupValues[3].isNotBlank() -> 0
+                it.groupValues[2].isNotBlank() -> it.groupValues[2].toInt()
+                else -> 1
+            }
+            return listOf(PlannedSkillCall("Run routine $name", "run_macro", mapOf("name" to name, "times" to times)))
+        }
+
         // --- SMS: "send message to abbu saying I will be late"
         Regex("""^(?:please\s+)?(?:send\s+(?:a\s+)?(?:message|sms|text)|text|sms|message)\s+(?:to\s+)?(.+?)\s+(?:saying|that says|that|say|with)\s+(.+)$""", ic).find(c)?.let {
             val who = it.groupValues[1].trim(); val body = it.groupValues[2].trim()
